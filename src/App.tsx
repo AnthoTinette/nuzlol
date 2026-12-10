@@ -998,7 +998,7 @@ function ChampionWheel({
 
 // Adresse du proxy Riot (voir riot-history-worker.js). Ce n'est PAS la clé Riot :
 // celle-ci reste dans les secrets du Worker et ne doit jamais apparaître dans ce fichier.
-const RIOT_PROXY_URL = "https://riot-history.tineo-anthony.workers.dev/"; // ex. https://riot-history.<ton-compte>.workers.dev
+const RIOT_PROXY_URL = "https://riot-history.nuzlol-app.workers.dev/"; // ex. https://riot-history.<ton-compte>.workers.dev
 const RIOT_PROXY_KEY = ""; // inutile avec le Worker Cloudflare : laisser vide
 const HISTORY_STORAGE_KEY = "rift-vault-history";
 
