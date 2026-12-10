@@ -1,0 +1,17 @@
+// Déploiement du SITE nuzlol sur Cloudflare (fichiers statiques générés par Vite dans dist/).
+// L'API Riot est un autre Worker, configuré dans worker/wrangler.jsonc.
+// « name » doit être exactement le nom du projet dans Cloudflare (Workers & Pages).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nuzlol",
+  "compatibility_date": "2026-12-01",
+  // Construit le site avant chaque déploiement : pas besoin de commande de build dans Cloudflare.
+  "build": {
+    "command": "npm run build"
+  },
+  "assets": {
+    "directory": "./dist",
+    // Application d'une seule page : toute adresse inconnue renvoie index.html.
+    "not_found_handling": "single-page-application"
+  }
+}

@@ -22,8 +22,9 @@ npm run build    # génère dist/
 
 Deux projets, reliés au même dépôt GitHub ; chaque `git push` redéploie les deux.
 
-- **Site** : projet Cloudflare Pages. Build `npm run build`, dossier de sortie `dist`,
-  dossier racine vide. Adresse : `https://<nom-du-projet>.pages.dev`.
+- **Site** : projet Worker `nuzlol` (fichiers statiques), configuré par `wrangler.jsonc` à la racine.
+  Dossier racine vide, commande de déploiement `npx wrangler deploy` (le build `npm run build` est
+  lancé par Wrangler). Adresse : `https://nuzlol.<ton-compte>.workers.dev`.
 - **Worker** `riot-history` : Workers & Pages > riot-history > Settings > Builds,
   dossier racine `worker`, commande de déploiement `npx wrangler deploy`.
 

@@ -1,5 +1,5 @@
 // Déploiement du Worker Cloudflare « riot-history » (proxy Riot + classement).
-// Le site lui-même est sur Cloudflare Pages (build `npm run build`, dossier `dist`, à la racine).
+// Le site lui-même est un autre projet Cloudflare, configuré par le wrangler.jsonc de la racine.
 // Dans Cloudflare, le Worker se déploie avec le « Root directory » réglé sur `worker`.
 // Les secrets (RIOT_API_KEY, SCORE_KEY) restent dans le tableau de bord Cloudflare.
 {
