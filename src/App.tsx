@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 type Role = "TOP" | "JUNGLE" | "MID" | "ADC" | "SUPPORT";
 
@@ -649,7 +650,14 @@ function WheelResultDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  return (
+  // Floute directement la page (plus propre que backdrop-filter, qui laissait des contours nets).
+  useEffect(() => {
+    document.body.classList.add("wheel-result-open");
+    return () => document.body.classList.remove("wheel-result-open");
+  }, []);
+
+  // Rendue hors de #root, pour que la popup elle-même ne soit pas floutée.
+  return createPortal(
     <div className="modal-backdrop wheel-backdrop" onMouseDown={onClose}>
       <div
         className={`modal wheel-modal${miss ? " miss" : ""}`}
@@ -704,7 +712,8 @@ function WheelResultDialog({
       </div>
       {winner.champion && <WheelCelebration kind="confetti" />}
       {miss && <WheelCelebration kind="miss" />}
-    </div>
+    </div>,
+    document.body,
   );
 }
 

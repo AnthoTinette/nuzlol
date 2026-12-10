@@ -1400,8 +1400,19 @@ main {
 /* Popup du résultat de la roue : fond seulement flouté, pas assombri. */
 .modal-backdrop.wheel-backdrop {
   background: transparent;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Le flou est appliqué à la page elle-même (la popup est rendue hors de #root). */
+#root {
+  transition: filter 220ms ease;
+}
+
+body.wheel-result-open #root {
+  filter: blur(20px);
+  pointer-events: none;
+  user-select: none;
 }
 
 .wheel-modal {
