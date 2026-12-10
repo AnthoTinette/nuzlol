@@ -231,10 +231,18 @@ function rateMatch(match, me) {
   const teamRank = teammates.findIndex((entry) => entry.player === me) + 1;
   // Un MVP par partie (meilleur de l'équipe gagnante) et un ACE (meilleur de l'équipe perdante).
   const winning = byScore.find((entry) => entry.player.win);
-  // Les 10 notes : champion, poste et équipe seulement (aucun pseudo des autres joueurs).
+  // Les 10 notes : Riot ID (public en jeu), champion, poste, équipe et K/D/A de chaque joueur.
   const positionOrder = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
   const ratings = rated
     .map((entry) => ({
+      ...(entry.player.riotIdGameName
+        ? { name: entry.player.riotIdGameName, tag: entry.player.riotIdTagline ?? "" }
+        : entry.player.summonerName
+          ? { name: entry.player.summonerName }
+          : {}),
+      kills: entry.player.kills ?? 0,
+      deaths: entry.player.deaths ?? 0,
+      assists: entry.player.assists ?? 0,
       champion: entry.player.championName,
       position: entry.player.teamPosition ?? "",
       ally: entry.player.teamId === me.teamId,
@@ -258,8 +266,8 @@ function rateMatch(match, me) {
   };
 }
 
-// On ne renvoie que les stats du joueur demandé (plus la note de chaque champion de la partie) :
-// pas d'identité des autres participants.
+// Stats détaillées du joueur demandé, plus, pour chacun des 10 joueurs, son Riot ID, son champion,
+// son K/D/A et sa note (voir rateMatch).
 function summarize(match, puuid, timeline) {
   const me = match.info.participants.find((participant) => participant.puuid === puuid);
   if (!me) return null;

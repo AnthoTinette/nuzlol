@@ -1283,6 +1283,12 @@ type MatchSummary = {
 };
 
 type RatedPlayer = {
+  // Riot ID et K/D/A : absents des parties récupérées avec une ancienne version du Worker.
+  name?: string;
+  tag?: string;
+  kills?: number;
+  deaths?: number;
+  assists?: number;
   champion: string;
   position: string;
   ally: boolean;
@@ -1318,15 +1324,27 @@ function MatchRatings({
               const info = championInfo(player.champion);
               const score = ratingOutOf100(player.score, rating.scale);
               const badge = player.score === best ? (team.won ? "MVP" : "ACE") : null;
+              const riotId = player.name ? `${player.name}${player.tag ? `#${player.tag}` : ""}` : null;
+              const kda =
+                player.kills !== undefined
+                  ? `${player.kills}/${player.deaths ?? 0}/${player.assists ?? 0}`
+                  : null;
               return (
                 <li
                   key={`${player.champion}-${player.position}`}
                   className={player.me ? "me" : undefined}
-                  title={`${info.name} : ${score}/100 · ${player.rank}${player.rank === 1 ? "er" : "e"} sur 10`}
+                  title={`${riotId ? `${riotId} · ` : ""}${info.name}${kda ? ` · ${kda}` : ""} : ${score}/100 · ${player.rank}${player.rank === 1 ? "er" : "e"} sur 10`}
                 >
                   <img src={imageUrl(info.id)} alt="" loading="lazy" />
-                  <span>{info.name}</span>
-                  {badge && <b className={`rating-badge ${badge.toLowerCase()}`}>{badge}</b>}
+                  <span className="history-ratings-who">
+                    <span>{player.name ?? info.name}</span>
+                    {player.name && <small>{info.name}</small>}
+                  </span>
+                  {/* Case toujours présente, pour que la barre et la note restent alignées. */}
+                  <em className="history-ratings-badge">
+                    {badge && <b className={`rating-badge ${badge.toLowerCase()}`}>{badge}</b>}
+                  </em>
+                  <em className="history-ratings-kda">{kda ?? ""}</em>
                   <i className="history-ratings-bar">
                     <i style={{ width: `${Math.min(Math.max(score, 0), 100)}%` }} />
                   </i>
