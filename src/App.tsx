@@ -1571,7 +1571,11 @@ type ScorePayload = {
   runsDone: number;
   games: number;
   topLevel: number;
+  team: TeamMember[];
 };
+
+// Champion disponible dans l'équipe d'un joueur, tel qu'affiché dans le classement.
+type TeamMember = { id: string; level: number; quantity: number };
 
 type RankedPlayer = {
   gameName: string;
@@ -1582,6 +1586,7 @@ type RankedPlayer = {
   runsDone: number;
   games: number;
   topLevel: number;
+  team?: TeamMember[]; // absent tant que le joueur n'a pas renvoyé son score depuis la mise à jour
   updatedAt: number;
 };
 
@@ -1605,7 +1610,8 @@ async function postScore(payload: ScorePayload): Promise<"ok" | "off" | "error">
   }
 }
 
-function RankingPage({ myKey }: { myKey: string | null }) {
+function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champion[] }) {
+  const championName = (id: string) => catalog.find((champion) => champion.id === id)?.name ?? id;
   const [players, setPlayers] = useState<RankedPlayer[] | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -1689,6 +1695,7 @@ function RankingPage({ myKey }: { myKey: string | null }) {
                 <th>Joueur</th>
                 <th>Meilleur score</th>
                 <th>Run en cours</th>
+                <th>Équipe</th>
                 <th>Runs</th>
                 <th>Parties</th>
                 <th>Niv. max</th>
@@ -1707,6 +1714,27 @@ function RankingPage({ myKey }: { myKey: string | null }) {
                   </td>
                   <td className="score">{player.bestScore}</td>
                   <td>{player.currentScore}</td>
+                  <td className="ranking-team">
+                    {player.team && player.team.length > 0 ? (
+                      <ul aria-label={`Équipe de ${player.gameName}`}>
+                        {player.team.map((member) => {
+                          const name = championName(member.id);
+                          return (
+                            <li
+                              key={member.id}
+                              title={`${name} · niveau ${member.level}${member.quantity > 1 ? ` · ×${member.quantity}` : ""}`}
+                            >
+                              <img src={imageUrl(member.id)} alt={name} loading="lazy" />
+                              <b>{member.level}</b>
+                              {member.quantity > 1 && <em>×{member.quantity}</em>}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      "–"
+                    )}
+                  </td>
                   <td>{player.runsDone}</td>
                   <td>{player.games}</td>
                   <td>{player.topLevel > 1 ? player.topLevel : "–"}</td>
@@ -2692,6 +2720,14 @@ export default function App() {
         (runLog.current.games ?? 0) +
         runLog.history.reduce((sum, record) => sum + (record.games ?? 0), 0),
       topLevel: Math.max(...levels),
+      // Champions encore disponibles dans l'équipe (vide hors run).
+      team: run.started
+        ? inventory.map((champion) => ({
+            id: champion.id,
+            level: levelOf(champion),
+            quantity: champion.quantity,
+          }))
+        : [],
     };
     const signature = JSON.stringify(payload);
     if (signature === lastScoreSent.current) return;
@@ -3321,6 +3357,7 @@ export default function App() {
       ) : page === "ranking" ? (
         <RankingPage
           key={syncedAccount ? syncedAccount.riotId : "none"}
+          catalog={championCatalog}
           myKey={
             syncedAccount
               ? (() => {

@@ -2840,6 +2840,54 @@ body.wheel-result-open #root {
   box-shadow: inset 4px 0 0 var(--red);
 }
 
+/* Équipe actuelle : portraits des champions disponibles avec leur niveau. */
+.ranking-team ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.ranking-team li {
+  position: relative;
+  width: 32px;
+  height: 32px;
+}
+
+.ranking-team img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  object-position: 50% 20%;
+  border: 1px solid var(--line);
+}
+
+.ranking-team b,
+.ranking-team em {
+  position: absolute;
+  padding: 0 3px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 13px;
+}
+
+.ranking-team b {
+  right: -2px;
+  bottom: -2px;
+}
+
+.ranking-team em {
+  top: -2px;
+  left: -2px;
+  background: var(--red);
+}
+
 /* Six onglets : on ne garde que le libellé de l'onglet actif tant que la place manque. */
 @media (max-width: 1700px) {
   .nav-links button:not(.active) .nav-label,

@@ -9,7 +9,7 @@
 //   Liaison KV requise  : SCORES      (Workers & Pages > ton Worker > Liaisons > KV namespace)
 //   Secret facultatif   : SCORE_KEY   (si défini, le site doit envoyer le même en-tête x-score-key)
 //   GET  /leaderboard   -> liste des joueurs triés par meilleur score
-//   POST /score         -> enregistre le score d'un joueur (JSON)
+//   POST /score         -> enregistre le score et l'équipe actuelle d'un joueur (JSON)
 
 // Serveur de jeu -> routage régional de l'API Riot.
 const ROUTING = {
@@ -303,6 +303,20 @@ const LEADERBOARD_MAX_PLAYERS = 100;
 const scoreNumber = (value) =>
   Math.min(Math.max(Math.floor(Number(value)) || 0, 0), MAX_SCORE_VALUE);
 
+// Équipe actuelle du joueur (champions disponibles) : 6 champions au plus, identifiants Data Dragon.
+const MAX_TEAM_SIZE = 6;
+function cleanTeam(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item) => item && /^[A-Za-z0-9]{1,30}$/.test(String(item.id ?? "")))
+    .slice(0, MAX_TEAM_SIZE)
+    .map((item) => ({
+      id: String(item.id),
+      level: Math.min(Math.max(Math.floor(Number(item.level)) || 1, 1), 99),
+      quantity: Math.min(Math.max(Math.floor(Number(item.quantity)) || 1, 1), MAX_TEAM_SIZE),
+    }));
+}
+
 async function handleLeaderboard(request, env, json) {
   if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
   if (!env.SCORES) return json({ error: "scoreboard_not_configured" }, 501);
@@ -328,7 +342,7 @@ async function handleScore(request, env, json) {
   }
 
   const text = await request.text();
-  if (text.length > 2000) return json({ error: "bad_request" }, 400);
+  if (text.length > 4000) return json({ error: "bad_request" }, 400);
   let body;
   try {
     body = JSON.parse(text);
@@ -385,15 +399,19 @@ async function handleScore(request, env, json) {
     runsDone: Math.max(existing?.runsDone ?? 0, scoreNumber(body.runsDone)),
     games: Math.max(existing?.games ?? 0, scoreNumber(body.games)),
     topLevel: Math.max(existing?.topLevel ?? 0, scoreNumber(body.topLevel)),
+    // L'équipe reflète l'état actuel : elle peut rétrécir (champion perdu, nouvelle run).
+    // Un ancien site qui n'envoie pas d'équipe garde la dernière connue.
+    team: Array.isArray(body.team) ? cleanTeam(body.team) : (existing?.team ?? []),
     updatedAt: Date.now(),
   };
 
-  // KV gratuit : 1 000 écritures par jour. On n'écrit que si un chiffre a changé.
+  // KV gratuit : 1 000 écritures par jour. On n'écrit que si un chiffre ou l'équipe a changé.
   const unchanged =
     existing &&
     ["currentScore", "bestScore", "runsDone", "games", "topLevel"].every(
       (field) => existing[field] === record[field],
-    );
+    ) &&
+    JSON.stringify(existing.team ?? []) === JSON.stringify(record.team);
   if (!unchanged) await env.SCORES.put(kvKey, JSON.stringify(record));
   return json({ ok: true });
 }
