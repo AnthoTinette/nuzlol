@@ -1,6 +1,6 @@
 # Nuzlol du pauvre
 
-Nuzlocke pour League of Legends. React + TypeScript + Vite, hébergé sur Netlify.
+Nuzlocke pour League of Legends. React + TypeScript + Vite, hébergé sur Cloudflare Pages.
 
 ## Lancer en local
 
@@ -14,16 +14,21 @@ npm run build    # génère dist/
 
 - `src/App.tsx` : toute l'application
 - `src/index.css` : styles (Tailwind v4 pour le reset, le reste est écrit à la main)
-- `worker/riot-history-worker.js` : Worker Cloudflare (proxy Riot + classement). Il n'est PAS déployé
-  par Netlify ; il se déploie séparément sur Cloudflare (la clé Riot reste un secret du Worker).
-- `netlify.toml` : build `npm run build`, dossier publié `dist`
+- `worker/riot-history-worker.js` : Worker Cloudflare « riot-history » (proxy Riot + classement),
+  projet Cloudflare séparé du site (la clé Riot reste un secret du Worker).
+- `worker/wrangler.jsonc` : configuration de déploiement du Worker
 
-## Mettre à jour le code
+## Déploiement (Cloudflare)
 
-Remplace le contenu de `src/App.tsx` (et `src/index.css` si besoin), puis `git commit` + `git push` :
-Netlify redéploie tout seul.
+Deux projets, reliés au même dépôt GitHub ; chaque `git push` redéploie les deux.
 
-## Si tu changes l'adresse du Worker
+- **Site** : projet Cloudflare Pages. Build `npm run build`, dossier de sortie `dist`,
+  dossier racine vide. Adresse : `https://<nom-du-projet>.pages.dev`.
+- **Worker** `riot-history` : Workers & Pages > riot-history > Settings > Builds,
+  dossier racine `worker`, commande de déploiement `npx wrangler deploy`.
 
-Modifie `RIOT_PROXY_URL` dans `src/App.tsx`. Pense à mettre l'URL Netlify dans le secret
-`ALLOWED_ORIGIN` du Worker si tu l'utilises.
+## Si tu changes l'adresse du site ou du Worker
+
+Adresse du Worker : modifie `RIOT_PROXY_URL` dans `src/App.tsx`. Adresse du site : si la variable
+`ALLOWED_ORIGIN` du Worker est définie, elle doit contenir l'adresse du site (sinon l'historique
+et le classement sont refusés).

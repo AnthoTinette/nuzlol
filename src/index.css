@@ -1529,14 +1529,53 @@ main {
 }
 
 .history-row {
-  display: grid;
-  grid-template-columns: 52px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1fr);
-  align-items: center;
-  gap: 18px;
-  padding: 10px 18px 10px 12px;
   border: 1px solid var(--line);
   border-left-width: 3px;
   background: #faf8f3;
+}
+
+/* Résumé de la partie (cliquable pour déployer les détails) */
+.history-row-head {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1fr) 14px;
+  align-items: center;
+  gap: 18px;
+  padding: 10px 14px 10px 12px;
+}
+
+.history-row-head.expandable {
+  cursor: pointer;
+}
+
+.history-row-head.expandable:hover {
+  background: var(--paper);
+}
+
+.history-row-head:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.history-chevron {
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid #9a9a94;
+  border-bottom: 2px solid #9a9a94;
+  transform: rotate(45deg);
+  transition: transform 0.15s;
+  justify-self: center;
+}
+
+.history-row.open .history-chevron {
+  transform: rotate(-135deg);
+}
+
+.history-details {
+  padding: 0 14px 12px 12px;
+}
+
+.history-details > * + * {
+  margin-top: 10px;
 }
 
 .history-row.win {
@@ -1558,7 +1597,7 @@ main {
   object-position: 50% 20%;
 }
 
-.history-row > div {
+.history-row-head > div {
   display: grid;
   gap: 3px;
   min-width: 0;
@@ -1589,8 +1628,8 @@ main {
 }
 
 @media (max-width: 900px) {
-  .history-row {
-    grid-template-columns: 52px minmax(0, 1fr) auto auto;
+  .history-row-head {
+    grid-template-columns: 52px minmax(0, 1fr) auto auto 14px;
     gap: 14px;
   }
 
@@ -1612,8 +1651,9 @@ main {
     width: 100%;
   }
 
-  .history-row {
-    grid-template-columns: 44px minmax(0, 1fr) auto;
+  .history-row-head {
+    grid-template-columns: 44px minmax(0, 1fr) auto 14px;
+    gap: 12px;
     padding-right: 12px;
   }
 

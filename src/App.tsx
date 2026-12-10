@@ -1563,6 +1563,15 @@ const formatDuration = (seconds: number) =>
 function MatchHistory({ catalog }: { catalog: Champion[] }) {
   // Le Riot ID se saisit dans la barre du haut ; la synchronisation y enregistre les parties.
   const [{ riotId, result, fetchedAt }] = useState(loadStoredHistory);
+  // Parties dont les détails sont déployés.
+  const [openMatches, setOpenMatches] = useState<Set<string>>(() => new Set());
+  const toggleMatch = (id: string) =>
+    setOpenMatches((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   // Le nom Riot (ex. « FiddleSticks ») peut différer de l'identifiant Data Dragon : on réconcilie.
   function championInfo(championName: string) {
@@ -1678,76 +1687,106 @@ function MatchHistory({ catalog }: { catalog: Champion[] }) {
                 positionLabels[match.position],
                 formatDuration(match.durationSec),
               ].filter(Boolean);
+              const hasVictims = Boolean(match.victims && match.victims.length > 0);
+              const hasRatings = !match.remake && Boolean(match.rating?.players?.length);
+              const expandable = hasVictims || hasRatings;
+              const open = expandable && openMatches.has(match.id);
+              const detailsId = `match-details-${match.id}`;
 
               return (
-                <li key={match.id} className={`history-row ${outcome}`}>
-                  <img className="history-icon" src={imageUrl(info.id)} alt="" loading="lazy" />
-                  <div className="history-main">
-                    <strong>
-                      {info.name}
-                      {match.rating?.badge && !match.remake && (
-                        <b
-                          className={`rating-badge ${match.rating.badge.toLowerCase()}`}
+                <li key={match.id} className={`history-row ${outcome}${open ? " open" : ""}`}>
+                  <div
+                    className={`history-row-head${expandable ? " expandable" : ""}`}
+                    {...(expandable
+                      ? {
+                          role: "button",
+                          tabIndex: 0,
+                          "aria-expanded": open,
+                          "aria-controls": detailsId,
+                          title: open ? "Masquer les détails" : "Voir les détails de la partie",
+                          onClick: () => toggleMatch(match.id),
+                          onKeyDown: (event: React.KeyboardEvent) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              toggleMatch(match.id);
+                            }
+                          },
+                        }
+                      : {})}
+                  >
+                    <img className="history-icon" src={imageUrl(info.id)} alt="" loading="lazy" />
+                    <div className="history-main">
+                      <strong>
+                        {info.name}
+                        {match.rating?.badge && !match.remake && (
+                          <b
+                            className={`rating-badge ${match.rating.badge.toLowerCase()}`}
+                            title={
+                              match.rating.badge === "MVP"
+                                ? "Meilleur joueur de l'équipe gagnante"
+                                : "Meilleur joueur de l'équipe perdante"
+                            }
+                          >
+                            {match.rating.badge}
+                          </b>
+                        )}
+                      </strong>
+                      <span>{details.join(" · ")}</span>
+                      {match.rating && !match.remake && (
+                        <em
+                          className="rating-line"
                           title={
-                            match.rating.badge === "MVP"
-                              ? "Meilleur joueur de l'équipe gagnante"
-                              : "Meilleur joueur de l'équipe perdante"
+                            match.rating.mvp
+                              ? `Meilleur de la partie : ${championInfo(match.rating.mvp.champion).name} (${ratingOutOf100(match.rating.mvp.score, match.rating.scale)}/100)`
+                              : undefined
                           }
                         >
-                          {match.rating.badge}
-                        </b>
+                          Note {ratingOutOf100(match.rating.score, match.rating.scale)}/100 · {match.rating.rank}
+                          {match.rating.rank === 1 ? "er" : "e"} sur 10
+                        </em>
                       )}
-                    </strong>
-                    <span>{details.join(" · ")}</span>
-                    {match.rating && !match.remake && (
-                      <em
-                        className="rating-line"
-                        title={
-                          match.rating.mvp
-                            ? `Meilleur de la partie : ${championInfo(match.rating.mvp.champion).name} (${ratingOutOf100(match.rating.mvp.score, match.rating.scale)}/100)`
-                            : undefined
-                        }
-                      >
-                        Note {ratingOutOf100(match.rating.score, match.rating.scale)}/100 · {match.rating.rank}
-                        {match.rating.rank === 1 ? "er" : "e"} sur 10
-                      </em>
-                    )}
+                    </div>
+                    <div className="history-kda">
+                      <strong>
+                        {match.kills} / {match.deaths} / {match.assists}
+                      </strong>
+                      <span>{ratio}</span>
+                    </div>
+                    <div className="history-cs">
+                      <strong>{match.cs} CS</strong>
+                      <span>{csPerMinute.toFixed(1)} / min</span>
+                    </div>
+                    <div className="history-result">
+                      <strong>{match.remake ? "Remake" : match.win ? "Victoire" : "Défaite"}</strong>
+                      <span>{formatAgo(match.playedAt)}</span>
+                    </div>
+                    {expandable ? <i className="history-chevron" aria-hidden="true" /> : <i />}
                   </div>
-                  <div className="history-kda">
-                    <strong>
-                      {match.kills} / {match.deaths} / {match.assists}
-                    </strong>
-                    <span>{ratio}</span>
-                  </div>
-                  <div className="history-cs">
-                    <strong>{match.cs} CS</strong>
-                    <span>{csPerMinute.toFixed(1)} / min</span>
-                  </div>
-                  <div className="history-result">
-                    <strong>{match.remake ? "Remake" : match.win ? "Victoire" : "Défaite"}</strong>
-                    <span>{formatAgo(match.playedAt)}</span>
-                  </div>
-                  {match.victims && match.victims.length > 0 && (
-                    <ul className="history-kills" aria-label="Adversaires tués">
-                      {match.victims.map((kill) => {
-                        const victim = championInfo(kill.champion);
-                        return (
-                          <li
-                            key={kill.champion}
-                            title={`${victim.name} : ${kill.count} kill(s), ${kill.assists ?? 0} assist(s)`}
-                          >
-                            <img src={imageUrl(victim.id)} alt="" loading="lazy" />
-                            {victim.name}
-                            <b>
-                              {kill.count > 0 ? `×${kill.count}` : ""}
-                              {kill.assists ? ` +${kill.assists} assist` : ""}
-                            </b>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                  {open && (
+                    <div className="history-details" id={detailsId}>
+                      {match.victims && match.victims.length > 0 && (
+                        <ul className="history-kills" aria-label="Adversaires tués">
+                          {match.victims.map((kill) => {
+                            const victim = championInfo(kill.champion);
+                            return (
+                              <li
+                                key={kill.champion}
+                                title={`${victim.name} : ${kill.count} kill(s), ${kill.assists ?? 0} assist(s)`}
+                              >
+                                <img src={imageUrl(victim.id)} alt="" loading="lazy" />
+                                {victim.name}
+                                <b>
+                                  {kill.count > 0 ? `×${kill.count}` : ""}
+                                  {kill.assists ? ` +${kill.assists} assist` : ""}
+                                </b>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                      {!match.remake && <MatchRatings match={match} championInfo={championInfo} />}
+                    </div>
                   )}
-                  {!match.remake && <MatchRatings match={match} championInfo={championInfo} />}
                 </li>
               );
             })}

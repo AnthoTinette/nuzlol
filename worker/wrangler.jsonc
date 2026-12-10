@@ -1,10 +1,11 @@
-// Déploiement du Worker Cloudflare (proxy Riot + classement), PAS du site Vite :
-// le site est hébergé sur Netlify (voir netlify.toml).
+// Déploiement du Worker Cloudflare « riot-history » (proxy Riot + classement).
+// Le site lui-même est sur Cloudflare Pages (build `npm run build`, dossier `dist`, à la racine).
+// Dans Cloudflare, le Worker se déploie avec le « Root directory » réglé sur `worker`.
 // Les secrets (RIOT_API_KEY, SCORE_KEY) restent dans le tableau de bord Cloudflare.
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
+  "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "riot-history",
-  "main": "worker/riot-history-worker.js",
+  "main": "riot-history-worker.js",
   "compatibility_date": "2026-12-01",
   // Garde les variables définies dans le tableau de bord (ex. ALLOWED_ORIGIN).
   "keep_vars": true,
