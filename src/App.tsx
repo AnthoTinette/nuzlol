@@ -412,10 +412,35 @@ const WHEEL_PALETTE = [
   "#497486",
 ];
 
-function wheelColor(index: number, total: number) {
-  const color = WHEEL_PALETTE[index % WHEEL_PALETTE.length];
+// L'entrée « Dans le cul » (non-capture) est toujours rouge vif pour être repérée d'un coup d'œil.
+const MISS_COLOR = "#E5231B";
+// Sans les teintes rouges, pour ne pas confondre une autre part avec la non-capture.
+const WHEEL_PALETTE_NO_RED = WHEEL_PALETTE.filter((color) => color !== "#9D352C" && color !== "#9A4455");
+
+const isMissEntry = (entry: { id: string; name: string; champion?: Champion }) =>
+  entry.id === "text:miss" || (!entry.champion && entry.name === MISS_ENTRY_NAME);
+
+// Nom affiché d'une entrée : la non-capture est toujours suivie de 🖕 (le nom enregistré ne change pas).
+const MISS_EMOJI = "🖕";
+function wheelLabel(entry: { id: string; name: string; champion?: Champion }, maxLength?: number) {
+  const miss = isMissEntry(entry);
+  // Pour la non-capture, on raccourcit le nom mais jamais l'emoji.
+  const room = maxLength === undefined ? Infinity : miss ? maxLength - 2 : maxLength;
+  const name = entry.name.length > room ? `${entry.name.slice(0, room - 1)}…` : entry.name;
+  return miss ? `${name} ${MISS_EMOJI}` : name;
+}
+
+function wheelColor(entries: WheelEntry[], index: number) {
+  if (isMissEntry(entries[index])) return MISS_COLOR;
+  // Les autres parts se colorent dans l'ordre, sans compter la non-capture.
+  const others = entries.filter((entry) => !isMissEntry(entry));
+  const palette = others.length < entries.length ? WHEEL_PALETTE_NO_RED : WHEEL_PALETTE;
+  const position = others.indexOf(entries[index]);
+  const color = palette[position % palette.length];
   // Évite que la dernière part ait la même couleur que la première.
-  if (index === total - 1 && index > 0 && color === WHEEL_PALETTE[0]) return WHEEL_PALETTE[3];
+  if (position === others.length - 1 && position > 0 && color === palette[0]) {
+    return palette[3 % palette.length];
+  }
   return color;
 }
 
@@ -439,6 +464,26 @@ function nextWeight(entries: WheelEntry[]) {
   const average = entries.reduce((sum, entry) => sum + entry.weight, 0) / entries.length;
   return Math.max(round(average, 2), 0.01);
 }
+
+// Ramène les poids à des pourcentages (1 décimale) dont la somme fait exactement 100.
+function normalizeTo100(entries: WheelEntry[]): WheelEntry[] {
+  const total = entries.reduce((sum, entry) => sum + entry.weight, 0);
+  if (!entries.length || total <= 0) return entries;
+  const next = entries.map((entry) => ({
+    ...entry,
+    weight: Math.max(round((entry.weight / total) * 100, 1), 0.1),
+  }));
+  // L'écart dû aux arrondis va sur la plus grosse part.
+  const gap = round(100 - next.reduce((sum, entry) => sum + entry.weight, 0), 1);
+  if (gap !== 0) {
+    const biggest = next.reduce((best, entry, index) => (entry.weight > next[best].weight ? index : best), 0);
+    next[biggest] = { ...next[biggest], weight: round(next[biggest].weight + gap, 1) };
+  }
+  return next;
+}
+
+// Répartition manuelle : modifier une part ne touche pas aux autres (le total peut différer de 100 %).
+const WHEEL_MANUAL_KEY = "rift-vault-wheel-manual";
 
 function loadWheelEntries(): WheelEntry[] {
   try {
@@ -544,6 +589,125 @@ function NumberField({
   );
 }
 
+// Confettis (champion gagné) ou 🖕 qui flottent (« Dans le cul ») : positions tirées une fois à l'ouverture.
+const CONFETTI_COLORS = ["#f2c14e", "#547e73", "#486572", "#e5231b", "#59446d", "#f1eee7", "#8b7041"];
+
+function WheelCelebration({ kind }: { kind: "confetti" | "miss" }) {
+  const [pieces] = useState(() =>
+    Array.from({ length: kind === "confetti" ? 90 : 26 }, (_, index) => ({
+      left: Math.random() * 100,
+      delay: Math.random() * (kind === "confetti" ? 0.9 : 2.2),
+      duration: kind === "confetti" ? 2.6 + Math.random() * 1.8 : 3.8 + Math.random() * 2.6,
+      drift: (Math.random() - 0.5) * (kind === "confetti" ? 160 : 90),
+      spin: (Math.random() - 0.5) * 1440,
+      size: kind === "confetti" ? 6 + Math.random() * 7 : 26 + Math.random() * 30,
+      color: CONFETTI_COLORS[index % CONFETTI_COLORS.length],
+    })),
+  );
+  return (
+    <div className={`wheel-celebration ${kind}`} aria-hidden="true">
+      {pieces.map((piece, index) => (
+        <i
+          key={index}
+          style={
+            {
+              left: `${piece.left}%`,
+              animationDelay: `${piece.delay}s`,
+              animationDuration: `${piece.duration}s`,
+              "--drift": `${piece.drift}px`,
+              "--spin": `${piece.spin}deg`,
+              "--size": `${piece.size}px`,
+              background: kind === "confetti" ? piece.color : undefined,
+            } as React.CSSProperties
+          }
+        >
+          {kind === "miss" ? MISS_EMOJI : null}
+        </i>
+      ))}
+    </div>
+  );
+}
+
+function WheelResultDialog({
+  winner,
+  feedback,
+  onAdd,
+  onClose,
+}: {
+  winner: WheelWinner;
+  feedback: "" | "added" | "full" | "no-run";
+  onAdd: () => void;
+  onClose: () => void;
+}) {
+  const miss = isMissEntry(winner);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop wheel-backdrop" onMouseDown={onClose}>
+      <div
+        className={`modal wheel-modal${miss ? " miss" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wheel-result-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+        <div className="eyebrow">
+          <Icon name="wheel" size={16} />
+          RÉSULTAT DE LA ROUE
+        </div>
+        <h2 id="wheel-result-title">
+          {winner.champion ? `${winner.champion.name} !` : miss ? "Pas de capture" : "La roue a parlé"}
+        </h2>
+
+        {winner.champion ? (
+          <ChampionCard champion={winner.champion} index={0} compact />
+        ) : (
+          <div className="wheel-text-result">
+            <strong>{wheelLabel(winner)}</strong>
+          </div>
+        )}
+
+        <p className="wheel-hint">Chance de sortir : {formatPercent(winner.chance)}</p>
+
+        {winner.champion && feedback !== "added" && (
+          <button className="primary-button" onClick={onAdd}>
+            <Icon name="check" />
+            Ajouter à l'inventaire
+          </button>
+        )}
+        {feedback === "added" && <p className="wheel-hint">Ajouté à l'inventaire.</p>}
+        {feedback === "full" && (
+          <p className="inventory-notice">
+            Ton équipe est complète. Supprime un champion pour libérer une place.
+          </p>
+        )}
+        {feedback === "no-run" && (
+          <p className="inventory-notice">
+            Aucune run en cours. Choisis d'abord ton starter dans l'onglet Tirage.
+          </p>
+        )}
+        {(!winner.champion || feedback === "added") && (
+          <button className="wheel-link" onClick={onClose}>
+            Fermer
+          </button>
+        )}
+      </div>
+      {winner.champion && <WheelCelebration kind="confetti" />}
+      {miss && <WheelCelebration kind="miss" />}
+    </div>
+  );
+}
+
 function ChampionWheel({
   catalog,
   catalogLoading,
@@ -564,26 +728,38 @@ function ChampionWheel({
   const pendingWinner = useRef<WheelWinner | null>(null);
   const [spins, setSpins] = useState<WheelSpins | null>(loadWheelSpins);
   const spinsLeft = spins ? Math.max(spins.allowed - spins.used, 0) : Infinity;
+  const [manual, setManual] = useState(() => localStorage.getItem(WHEEL_MANUAL_KEY) === "1");
+  // Popup du résultat : s'ouvre à l'arrêt de la roue ; la clé relance l'animation à chaque tirage.
+  const [resultOpen, setResultOpen] = useState(false);
+  const [resultKey, setResultKey] = useState(0);
 
   useEffect(() => {
     localStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
   }, [entries]);
 
   useEffect(() => {
+    localStorage.setItem(WHEEL_MANUAL_KEY, manual ? "1" : "0");
+  }, [manual]);
+
+  useEffect(() => {
     if (!spinning) return;
     const timeout = window.setTimeout(() => {
       setSpinning(false);
       setWinner(pendingWinner.current);
+      setResultKey((key) => key + 1);
+      setResultOpen(true);
     }, SPIN_DURATION_MS + 100);
     return () => window.clearTimeout(timeout);
   }, [spinning]);
 
   const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0);
   const percentOf = (weight: number) => (totalWeight ? (weight / totalWeight) * 100 : 0);
+  const totalIsHundred = Math.abs(totalWeight - 100) < 0.05;
 
   function resetResult() {
     setWinner(null);
     setFeedback("");
+    setResultOpen(false);
   }
 
   function changeEntryType(type: EntryType) {
@@ -662,7 +838,27 @@ function ChampionWheel({
   }
 
   function equalizeWeights() {
-    setEntries((current) => current.map((entry) => ({ ...entry, weight: 1 })));
+    setEntries((current) => normalizeTo100(current.map((entry) => ({ ...entry, weight: 1 }))));
+    resetResult();
+  }
+
+  // En passant en manuel, les poids deviennent des pourcentages lisibles (total 100 %).
+  function toggleManual(enabled: boolean) {
+    setManual(enabled);
+    setEntries((current) => normalizeTo100(current));
+    resetResult();
+  }
+
+  function adjustTo100() {
+    setEntries((current) => normalizeTo100(current));
+    resetResult();
+  }
+
+  // Mode manuel : la valeur saisie devient la part de l'entrée, sans toucher aux autres.
+  function setManualPercent(id: string, percent: number) {
+    setEntries((current) =>
+      current.map((entry) => (entry.id === id ? { ...entry, weight: round(percent, 1) } : entry)),
+    );
     resetResult();
   }
 
@@ -810,23 +1006,25 @@ function ChampionWheel({
                   <ul className="wheel-list">
                     {slices.map(({ entry, index }) => {
                       const percent = percentOf(entry.weight);
+                      // En manuel, on affiche la valeur saisie ; sinon, la part réelle.
+                      const shown = round(manual ? entry.weight : percent, 1);
                       return (
                         <li key={entry.id}>
                           <div className="wheel-row">
-                            <span className="wheel-row-name" title={entry.name}>
-                              {entry.name}
+                            <span className="wheel-row-name" title={wheelLabel(entry)}>
+                              {wheelLabel(entry)}
                             </span>
                             <NumberField
-                              value={round(percent, 1)}
+                              value={shown}
                               min={0.1}
-                              max={99.9}
+                              max={manual ? 100 : 99.9}
                               suffix="%"
                               disabled={spinning || entries.length < 2}
                               label={`Pourcentage de ${entry.name}`}
                               onCommit={(value) => {
-                                if (Math.abs(value - round(percent, 1)) >= 0.05) {
-                                  setPercent(entry.id, value);
-                                }
+                                if (Math.abs(value - shown) < 0.05) return;
+                                if (manual) setManualPercent(entry.id, value);
+                                else setPercent(entry.id, value);
                               }}
                             />
                             <button
@@ -842,7 +1040,7 @@ function ChampionWheel({
                             <i
                               style={{
                                 width: `${percent}%`,
-                                background: wheelColor(index, entries.length),
+                                background: wheelColor(entries, index),
                               }}
                             />
                           </span>
@@ -850,9 +1048,38 @@ function ChampionWheel({
                       );
                     })}
                   </ul>
-                  <p className="wheel-hint">
-                    Modifier un pourcentage ajuste les autres entrées proportionnellement.
-                  </p>
+                  <label className="wheel-manual">
+                    <input
+                      type="checkbox"
+                      checked={manual}
+                      disabled={spinning}
+                      onChange={(event) => toggleManual(event.target.checked)}
+                    />
+                    Répartition manuelle
+                  </label>
+                  {manual ? (
+                    <>
+                      <div className={`wheel-total ${totalIsHundred ? "ok" : "off"}`}>
+                        <span>
+                          Total : <strong>{formatPercent(totalWeight)}</strong>
+                        </span>
+                        {!totalIsHundred && (
+                          <button className="wheel-link" onClick={adjustTo100} disabled={spinning}>
+                            Ajuster à 100 %
+                          </button>
+                        )}
+                      </div>
+                      <p className="wheel-hint">
+                        Chaque pourcentage se règle indépendamment.
+                        {!totalIsHundred &&
+                          " Si le total n'est pas 100 %, la roue tire au prorata des valeurs."}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="wheel-hint">
+                      Modifier un pourcentage ajuste les autres entrées proportionnellement.
+                    </p>
+                  )}
                   <div className="wheel-tools">
                     <button className="wheel-link" onClick={equalizeWeights} disabled={spinning}>
                       Équilibrer les chances
@@ -895,18 +1122,18 @@ function ChampionWheel({
                   </>
                 )}
                 {entries.length === 1 && (
-                  <circle cx="100" cy="100" r="96" fill={WHEEL_PALETTE[0]} />
+                  <circle cx="100" cy="100" r="96" fill={wheelColor(entries, 0)} />
                 )}
                 {entries.length > 1 &&
                   slices.map(({ entry, index, start, end }) => (
                     <path
                       key={entry.id}
                       d={slicePath(start, end)}
-                      fill={wheelColor(index, entries.length)}
+                      fill={wheelColor(entries, index)}
                       stroke="#f1eee7"
                       strokeWidth="0.8"
                     >
-                      <title>{`${entry.name} — ${formatPercent(percentOf(entry.weight))}`}</title>
+                      <title>{`${wheelLabel(entry)} — ${formatPercent(percentOf(entry.weight))}`}</title>
                     </path>
                   ))}
                 {slices.map(({ entry, start, span }) =>
@@ -922,7 +1149,8 @@ function ChampionWheel({
                       fontWeight="700"
                       transform={`rotate(${start + span / 2 - 90} 100 100)`}
                     >
-                      {entry.name.length > 12 ? `${entry.name.slice(0, 11)}…` : entry.name}
+                      {/* La non-capture s'affiche toujours en entier (13 caractères, tient dans le rayon). */}
+                      {wheelLabel(entry, isMissEntry(entry) ? undefined : 12)}
                     </text>
                   ),
                 )}
@@ -957,38 +1185,20 @@ function ChampionWheel({
             </p>
           )}
 
-          {winner && (
-            <div className="wheel-result">
-              {winner.champion ? (
-                <ChampionCard champion={winner.champion} index={0} compact />
-              ) : (
-                <div className="wheel-text-result page-enter">
-                  <div className="eyebrow">RÉSULTAT</div>
-                  <strong>{winner.name}</strong>
-                </div>
-              )}
-              <p className="wheel-hint">Chance de sortir : {formatPercent(winner.chance)}</p>
-              {winner.champion && (
-                <button className="primary-button" onClick={addWinner}>
-                  <Icon name="check" />
-                  Ajouter à l'inventaire
-                </button>
-              )}
-              <button className="wheel-link" onClick={() => removeEntry(winner.id)}>
-                Retirer de la roue
-              </button>
-              {feedback === "added" && <p className="wheel-hint">Ajouté à l'inventaire.</p>}
-              {feedback === "full" && (
-                <p className="inventory-notice">
-                  Ton équipe est complète. Supprime un champion pour libérer une place.
-                </p>
-              )}
-              {feedback === "no-run" && (
-                <p className="inventory-notice">
-                  Aucune run en cours. Choisis d'abord ton starter dans l'onglet Tirage.
-                </p>
-              )}
-            </div>
+          {winner && !resultOpen && (
+            <button className="wheel-link" onClick={() => setResultOpen(true)}>
+              Revoir le résultat
+            </button>
+          )}
+
+          {winner && resultOpen && (
+            <WheelResultDialog
+              key={resultKey}
+              winner={winner}
+              feedback={feedback}
+              onAdd={addWinner}
+              onClose={() => setResultOpen(false)}
+            />
           )}
         </div>
       </div>
@@ -1283,7 +1493,7 @@ function updateWheelFromMatches(
     title: "Roue mise à jour",
     lines: [
       `Victoire avec ${latestWin.championName} : ${entries
-        .map((entry) => `${entry.name} ${formatPercent(entry.weight)}`)
+        .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
         .join(" · ")}`,
       isMvp ? "MVP de la partie : 2 lancers de roue." : "1 seul lancer de roue.",
     ],
