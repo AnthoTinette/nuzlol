@@ -231,6 +231,22 @@ function rateMatch(match, me) {
   const teamRank = teammates.findIndex((entry) => entry.player === me) + 1;
   // Un MVP par partie (meilleur de l'équipe gagnante) et un ACE (meilleur de l'équipe perdante).
   const winning = byScore.find((entry) => entry.player.win);
+  // Les 10 notes : champion, poste et équipe seulement (aucun pseudo des autres joueurs).
+  const positionOrder = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
+  const ratings = rated
+    .map((entry) => ({
+      champion: entry.player.championName,
+      position: entry.player.teamPosition ?? "",
+      ally: entry.player.teamId === me.teamId,
+      score: entry.score,
+      rank: byScore.indexOf(entry) + 1,
+      ...(entry.player === me ? { me: true } : {}),
+    }))
+    .sort(
+      (first, second) =>
+        Number(second.ally) - Number(first.ally) ||
+        positionOrder.indexOf(first.position) - positionOrder.indexOf(second.position),
+    );
   return {
     score: mine.score,
     scale: 100,
@@ -238,10 +254,12 @@ function rateMatch(match, me) {
     teamRank,
     ...(teamRank === 1 ? { badge: me.win ? "MVP" : "ACE" } : {}),
     ...(winning ? { mvp: { champion: winning.player.championName, score: winning.score } } : {}),
+    players: ratings,
   };
 }
 
-// On ne renvoie que les stats du joueur demandé : pas d'identité des autres participants.
+// On ne renvoie que les stats du joueur demandé (plus la note de chaque champion de la partie) :
+// pas d'identité des autres participants.
 function summarize(match, puuid, timeline) {
   const me = match.info.participants.find((participant) => participant.puuid === puuid);
   if (!me) return null;

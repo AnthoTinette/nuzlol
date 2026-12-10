@@ -1067,8 +1067,69 @@ type MatchSummary = {
     teamRank: number;
     badge?: "MVP" | "ACE";
     mvp?: { champion: string; score: number };
+    // Note des 10 joueurs (ton équipe d'abord, par poste) ; absent avec l'ancien Worker.
+    players?: RatedPlayer[];
   };
 };
+
+type RatedPlayer = {
+  champion: string;
+  position: string;
+  ally: boolean;
+  score: number;
+  rank: number;
+  me?: boolean;
+};
+
+// Tableau des notes des 10 joueurs, une colonne par équipe.
+function MatchRatings({
+  match,
+  championInfo,
+}: {
+  match: MatchSummary;
+  championInfo: (championName: string) => { id: string; name: string };
+}) {
+  const rating = match.rating;
+  if (!rating?.players || rating.players.length === 0) return null;
+  const teams = [
+    { label: "Ton équipe", won: match.win, players: rating.players.filter((player) => player.ally) },
+    { label: "Adversaires", won: !match.win, players: rating.players.filter((player) => !player.ally) },
+  ];
+  return (
+    <div className="history-ratings" aria-label="Note des 10 joueurs">
+      {teams.map((team) => {
+        const best = Math.max(...team.players.map((player) => player.score));
+        return (
+          <ol key={team.label} className={team.won ? "won" : "lost"}>
+            <li className="history-ratings-head">
+              {team.label} · {team.won ? "Victoire" : "Défaite"}
+            </li>
+            {team.players.map((player) => {
+              const info = championInfo(player.champion);
+              const score = ratingOutOf100(player.score, rating.scale);
+              const badge = player.score === best ? (team.won ? "MVP" : "ACE") : null;
+              return (
+                <li
+                  key={`${player.champion}-${player.position}`}
+                  className={player.me ? "me" : undefined}
+                  title={`${info.name} : ${score}/100 · ${player.rank}${player.rank === 1 ? "er" : "e"} sur 10`}
+                >
+                  <img src={imageUrl(info.id)} alt="" loading="lazy" />
+                  <span>{info.name}</span>
+                  {badge && <b className={`rating-badge ${badge.toLowerCase()}`}>{badge}</b>}
+                  <i className="history-ratings-bar">
+                    <i style={{ width: `${Math.min(Math.max(score, 0), 100)}%` }} />
+                  </i>
+                  <strong>{score}</strong>
+                </li>
+              );
+            })}
+          </ol>
+        );
+      })}
+    </div>
+  );
+}
 
 // Note de la partie ramenée sur 100 (l'ancien Worker l'envoyait sur 10).
 function ratingOutOf100(score: number, scale?: number): number {
@@ -1686,6 +1747,7 @@ function MatchHistory({ catalog }: { catalog: Champion[] }) {
                       })}
                     </ul>
                   )}
+                  {!match.remake && <MatchRatings match={match} championInfo={championInfo} />}
                 </li>
               );
             })}

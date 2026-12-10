@@ -1,0 +1,18 @@
+// Déploiement du Worker Cloudflare (proxy Riot + classement), PAS du site Vite :
+// le site est hébergé sur Netlify (voir netlify.toml).
+// Les secrets (RIOT_API_KEY, SCORE_KEY) restent dans le tableau de bord Cloudflare.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "riot-history",
+  "main": "worker/riot-history-worker.js",
+  "compatibility_date": "2026-12-01",
+  // Garde les variables définies dans le tableau de bord (ex. ALLOWED_ORIGIN).
+  "keep_vars": true,
+  "kv_namespaces": [
+    {
+      "binding": "SCORES",
+      // ID du namespace KV : Cloudflare > Storage & Databases > KV > ton namespace.
+      "id": "3bf5fffb13514620a49d6ee50e6407ae"
+    }
+  ]
+}
