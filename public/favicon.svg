@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Logo du site (losange NDP), en icône d'onglet. Fond clair pour rester visible sur les onglets sombres. -->
+  <polygon points="32,2 62,32 32,62 2,32" fill="#f1eee7" stroke="#161c1b" stroke-width="3.5" stroke-linejoin="miter" />
+  <text
+    x="32"
+    y="32"
+    text-anchor="middle"
+    dominant-baseline="central"
+    font-family="Manrope, 'DM Sans', Arial, sans-serif"
+    font-size="17"
+    font-weight="800"
+    letter-spacing="-1"
+    fill="#161c1b"
+  >NDP</text>
+</svg>

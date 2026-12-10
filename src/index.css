@@ -471,6 +471,33 @@ main {
   font-weight: 700;
 }
 
+/* Champion starter de la run : étiquette dorée sous le rôle et liseré doré autour de la carte. */
+.starter-tag {
+  position: absolute;
+  z-index: 2;
+  top: 60px;
+  left: 22px;
+  padding: 6px 10px;
+  background: #f2c14e;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+.champion-card.starter::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 3px solid #f2c14e;
+  pointer-events: none;
+}
+
 .role-tag span {
   width: 5px;
   height: 5px;
@@ -2548,6 +2575,83 @@ body.wheel-result-open #root {
 
 .runlog-page .history-summary {
   grid-template-columns: repeat(4, 1fr);
+}
+
+/* ---------- Hall of fame (onglet Runs) ---------- */
+.hall-of-fame {
+  margin-top: 44px;
+}
+
+.hall-of-fame h2 {
+  margin: 12px 0 18px;
+  font-family: "Manrope", sans-serif;
+  font-size: clamp(26px, 2.6vw, 36px);
+  letter-spacing: -0.045em;
+}
+
+.hof-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 12px;
+}
+
+.hof-grid li {
+  position: relative;
+  min-height: 96px;
+  padding: 16px 18px;
+  border: 1px solid var(--ink);
+  background: rgba(230, 224, 213, 0.42);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+}
+
+.hof-grid li.with-champion {
+  grid-template-columns: 62px minmax(0, 1fr);
+}
+
+.hof-grid img {
+  width: 62px;
+  height: 62px;
+  object-fit: cover;
+  object-position: 50% 20%;
+  border: 2px solid #f2c14e;
+}
+
+.hof-grid li > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hof-grid span {
+  color: #777873;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.hof-grid strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Manrope", sans-serif;
+  font-size: 22px;
+  letter-spacing: -0.04em;
+}
+
+.hof-grid em {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #6f716d;
+  font-size: 12px;
+  font-style: normal;
 }
 
 .runlog-card header p.runlog-score {

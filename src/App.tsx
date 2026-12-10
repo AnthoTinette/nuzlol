@@ -283,10 +283,12 @@ function ChampionCard({
   selectionState,
   onSelect,
   progress,
+  starter = false,
 }: {
   champion: Champion;
   index: number;
   compact?: boolean;
+  starter?: boolean; // premier champion de la run en cours
   selectable?: boolean;
   locked?: boolean; // carte affichée mais non cliquable (une run est déjà en cours)
   selectionState?: "selected" | "ignored";
@@ -305,7 +307,7 @@ function ChampionCard({
     <article
       className={`champion-card reveal-card ${compact ? "compact" : ""} ${
         selectable ? "selectable" : ""
-      } ${locked ? "locked" : ""} ${selectionState ?? ""}`}
+      } ${locked ? "locked" : ""} ${starter ? "starter" : ""} ${selectionState ?? ""}`}
       style={{ "--delay": `${index * 90}ms`, "--accent": champion.color } as React.CSSProperties}
       onClick={selectable && !locked && !selectionState ? onSelect : undefined}
       onKeyDown={handleKeyDown}
@@ -321,6 +323,12 @@ function ChampionCard({
         <span />
         {champion.role}
       </div>
+      {starter && (
+        <div className="starter-tag" title="Champion starter de la run">
+          <Icon name="star" size={11} />
+          STARTER
+        </div>
+      )}
       <div className="card-copy">
         {!compact && <p>{roleLabels[champion.role]}</p>}
         <h3>{champion.name}</h3>
@@ -2189,18 +2197,292 @@ function LostList({ lost, finished }: { lost: LostChampion[]; finished: boolean 
   );
 }
 
+// ---------- Hall of fame ----------
+// Records calculés sur toutes les runs (terminées et en cours) à partir des données déjà enregistrées :
+// champions perdus de chaque run et équipe actuelle.
+type HallOfFameEntry = {
+  key: string;
+  label: string;
+  champion?: { id: string; name: string };
+  value: string;
+  detail: string;
+};
+
+// Passage d'un champion dans une équipe : de son arrivée à son départ (ou jusqu'à maintenant).
+type ChampionStint = {
+  champion: Champion;
+  run: number;
+  level: number;
+  games: number;
+  wins: number;
+  lost: boolean;
+  reason?: LostChampion["reason"];
+};
+
+function computeHallOfFame(
+  log: RunLog,
+  inventory: InventoryChampion[],
+  runNumber: number,
+  runStarted: boolean,
+): HallOfFameEntry[] {
+  const { history, current } = log;
+  const stints: ChampionStint[] = [
+    ...history.flatMap((record) =>
+      record.lost.map((item) => ({
+        champion: item,
+        run: record.number,
+        level: item.level ?? 1,
+        games: item.games ?? 0,
+        wins: item.wins ?? 0,
+        lost: true,
+        reason: item.reason,
+      })),
+    ),
+    ...(runStarted
+      ? [
+          ...current.lost.map((item) => ({
+            champion: item as Champion,
+            run: runNumber,
+            level: item.level ?? 1,
+            games: item.games ?? 0,
+            wins: item.wins ?? 0,
+            lost: true,
+            reason: item.reason,
+          })),
+          ...inventory.map((item) => ({
+            champion: item as Champion,
+            run: runNumber,
+            level: levelOf(item),
+            games: item.games,
+            wins: item.wins,
+            lost: false,
+          })),
+        ]
+      : []),
+  ];
+
+  // Totaux par champion, toutes runs confondues.
+  const byChampion = new Map<
+    string,
+    { champion: Champion; games: number; wins: number; runs: Set<number>; lost: number; fled: number }
+  >();
+  for (const stint of stints) {
+    const totals = byChampion.get(stint.champion.id) ?? {
+      champion: stint.champion,
+      games: 0,
+      wins: 0,
+      runs: new Set<number>(),
+      lost: 0,
+      fled: 0,
+    };
+    totals.games += stint.games;
+    totals.wins += stint.wins;
+    totals.runs.add(stint.run);
+    if (stint.lost) totals.lost += 1;
+    if (stint.reason === "fled") totals.fled += 1;
+    byChampion.set(stint.champion.id, totals);
+  }
+  const champions = [...byChampion.values()];
+  const best = <T,>(items: T[], score: (item: T) => number) =>
+    items.reduce<T | null>(
+      (top, item) => (score(item) > 0 && (!top || score(item) > score(top)) ? item : top),
+      null,
+    );
+  const plural = (count: number, word: string) => `${count} ${word}${count > 1 ? "s" : ""}`;
+  const runLabel = (run: number) =>
+    runStarted && run === runNumber ? `Run ${run} (en cours)` : `Run ${run}`;
+  const entries: HallOfFameEntry[] = [];
+
+  const mostPlayed = best(champions, (item) => item.games);
+  if (mostPlayed) {
+    entries.push({
+      key: "most-played",
+      label: "Champion le plus joué",
+      champion: mostPlayed.champion,
+      value: mostPlayed.champion.name,
+      detail: `${plural(mostPlayed.games, "partie")} · ${plural(mostPlayed.runs.size, "run")}`,
+    });
+  }
+
+  const topLevel = best(stints, (stint) => stint.level);
+  if (topLevel) {
+    entries.push({
+      key: "top-level",
+      label: "Niveau max atteint",
+      champion: topLevel.champion,
+      value: `Niv. ${topLevel.level}`,
+      detail: `${topLevel.champion.name} · ${runLabel(topLevel.run)}`,
+    });
+  }
+
+  const mostWins = best(champions, (item) => item.wins);
+  if (mostWins) {
+    entries.push({
+      key: "most-wins",
+      label: "Le plus victorieux",
+      champion: mostWins.champion,
+      value: mostWins.champion.name,
+      detail: `${plural(mostWins.wins, "victoire")} en ${plural(mostWins.games, "partie")}`,
+    });
+  }
+
+  // Taux de victoire : au moins 5 parties, pour éviter un 100 % sur une seule partie.
+  const bestRate = best(
+    champions.filter((item) => item.games >= 5),
+    (item) => item.wins / item.games,
+  );
+  if (bestRate) {
+    entries.push({
+      key: "best-rate",
+      label: "Meilleur taux de victoire",
+      champion: bestRate.champion,
+      value: `${Math.round((bestRate.wins / bestRate.games) * 100)} %`,
+      detail: `${bestRate.champion.name} · ${bestRate.wins}/${bestRate.games} (5 parties min.)`,
+    });
+  }
+
+  // Runs (terminées + en cours) pour les records de score et de durée.
+  const runs = [
+    ...history.map((record) => ({
+      number: record.number,
+      points: record.points ?? 0,
+      games: record.games ?? 0,
+      span: record.startedAt ? record.endedAt - record.startedAt : 0,
+    })),
+    ...(runStarted
+      ? [
+          {
+            number: runNumber,
+            points: current.points ?? 0,
+            games: current.games ?? 0,
+            span: current.startedAt ? Date.now() - current.startedAt : 0,
+          },
+        ]
+      : []),
+  ];
+
+  const bestRun = best(runs, (run) => run.points);
+  if (bestRun) {
+    entries.push({
+      key: "best-run",
+      label: "Meilleure run",
+      value: formatPoints(bestRun.points),
+      detail: `${runLabel(bestRun.number)} · ${plural(bestRun.games, "partie")}`,
+    });
+  }
+
+  const longestRun = best(runs, (run) => run.games);
+  if (longestRun) {
+    entries.push({
+      key: "longest-run",
+      label: "Run la plus longue",
+      value: plural(longestRun.games, "partie"),
+      detail: `${runLabel(longestRun.number)}${longestRun.span ? ` · ${formatSpan(longestRun.span)}` : ""}`,
+    });
+  }
+
+  const starters = new Map<string, { champion: Champion; count: number }>();
+  for (const starter of [
+    ...history.map((record) => record.starter),
+    ...(runStarted ? [current.starter] : []),
+  ]) {
+    if (!starter) continue;
+    const entry = starters.get(starter.id) ?? { champion: starter, count: 0 };
+    entry.count += 1;
+    starters.set(starter.id, entry);
+  }
+  const favoriteStarter = best([...starters.values()], (item) => item.count);
+  if (favoriteStarter) {
+    entries.push({
+      key: "starter",
+      label: "Starter fétiche",
+      champion: favoriteStarter.champion,
+      value: favoriteStarter.champion.name,
+      detail: `Starter de ${plural(favoriteStarter.count, "run")}`,
+    });
+  }
+
+  const mostLost = best(champions, (item) => item.lost);
+  if (mostLost) {
+    entries.push({
+      key: "most-lost",
+      label: "Le plus souvent perdu",
+      champion: mostLost.champion,
+      value: mostLost.champion.name,
+      detail: `Perdu ${mostLost.lost} fois`,
+    });
+  }
+
+  const runaway = best(champions, (item) => item.fled);
+  if (runaway) {
+    entries.push({
+      key: "runaway",
+      label: "Le grand fugueur",
+      champion: runaway.champion,
+      value: runaway.champion.name,
+      detail: `S'est enfui ${runaway.fled} fois (ennui)`,
+    });
+  }
+
+  if (champions.length) {
+    entries.push({
+      key: "roster",
+      label: "Champions recrutés",
+      value: String(champions.length),
+      detail: `${plural(stints.length, "passage")} dans une équipe`,
+    });
+  }
+
+  return entries;
+}
+
+function HallOfFame({ entries }: { entries: HallOfFameEntry[] }) {
+  return (
+    <section className="hall-of-fame" aria-labelledby="hall-of-fame-title">
+      <div className="eyebrow">
+        <Icon name="trophy" size={16} />
+        RECORDS
+      </div>
+      <h2 id="hall-of-fame-title">Hall of fame</h2>
+      {entries.length === 0 ? (
+        <p className="runlog-empty">
+          Les records apparaîtront après tes premières parties avec un champion de ton équipe.
+        </p>
+      ) : (
+        <ul className="hof-grid">
+          {entries.map((entry) => (
+            <li key={entry.key} className={entry.champion ? "with-champion" : undefined}>
+              {entry.champion && (
+                <img src={imageUrl(entry.champion.id)} alt="" loading="lazy" />
+              )}
+              <div>
+                <span>{entry.label}</span>
+                <strong>{entry.value}</strong>
+                <em>{entry.detail}</em>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 function RunLogPage({
   log,
+  inventory,
   runNumber,
   runStarted,
   onClear,
 }: {
   log: RunLog;
+  inventory: InventoryChampion[];
   runNumber: number;
   runStarted: boolean;
   onClear: () => void;
 }) {
   const { history, current } = log;
+  const hallOfFame = computeHallOfFame(log, inventory, runNumber, runStarted);
   const totalLost = history.reduce(
     (sum, record) => sum + record.lost.reduce((count, item) => count + item.quantity, 0),
     0,
@@ -2267,6 +2549,8 @@ function RunLogPage({
           <strong>{totalGames}</strong>
         </div>
       </div>
+
+      <HallOfFame entries={hallOfFame} />
 
       {runStarted && (
         <article className="runlog-card live">
@@ -3370,6 +3654,7 @@ export default function App() {
       ) : page === "runs" ? (
         <RunLogPage
           log={runLog}
+          inventory={inventory}
           runNumber={run.number}
           runStarted={run.started}
           onClear={() => setRunLog((log) => ({ ...log, history: [] }))}
@@ -3436,6 +3721,7 @@ export default function App() {
                     champion={champion}
                     index={index}
                     compact
+                    starter={run.started && runLog.current.starter?.id === champion.id}
                     progress={{
                       level: levelOf(champion),
                       games: champion.games,
