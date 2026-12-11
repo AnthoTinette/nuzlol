@@ -1,13 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-type Role = "TOP" | "JUNGLE" | "MID" | "ADC" | "SUPPORT";
-
 type Champion = {
   id: string;
   name: string;
   title: string;
-  role: Role;
   color: string;
 };
 
@@ -17,6 +14,8 @@ type InventoryChampion = Champion & {
   wins: number; // victoires depuis son arrivée dans l'équipe
   games: number; // parties jouées avec lui depuis son arrivée
   boredom: number; // ennui de 0 à MAX_BOREDOM : +1 par game sans le jouer
+  streak: number; // parties jouées d'affilée avec lui, 0 dès qu'un autre est joué
+  overexposure: number; // surexposition de 0 à MAX_OVEREXPOSURE
   addedAt: number; // arrivée dans l'équipe (timestamp)
   syncedAt: number; // fin de la dernière partie prise en compte (timestamp)
 };
@@ -25,44 +24,33 @@ type DdragonChampion = {
   id: string;
   name: string;
   title: string;
-  tags: string[];
 };
 
 const DDRAGON = "https://ddragon.leagueoflegends.com";
 const DEFAULT_COLOR = "#596b68";
 
-// Data Dragon ne fournit ni rôle ni couleur : ces surcharges locales sont prioritaires.
-const championOverrides: Record<string, { role: Role; color: string }> = {
-  Garen: { role: "TOP", color: "#9D352C" },
-  Camille: { role: "TOP", color: "#486572" },
-  Ornn: { role: "TOP", color: "#963725" },
-  Fiora: { role: "TOP", color: "#78648A" },
-  Graves: { role: "JUNGLE", color: "#6F4936" },
-  Diana: { role: "JUNGLE", color: "#606E8D" },
-  JarvanIV: { role: "JUNGLE", color: "#8B7041" },
-  Ekko: { role: "JUNGLE", color: "#547E73" },
-  Ahri: { role: "MID", color: "#9A4455" },
-  Yasuo: { role: "MID", color: "#516A73" },
-  Syndra: { role: "MID", color: "#59446D" },
-  Viktor: { role: "MID", color: "#80604B" },
-  Jhin: { role: "ADC", color: "#703A40" },
-  Kaisa: { role: "ADC", color: "#654A72" },
-  Caitlyn: { role: "ADC", color: "#536982" },
-  Ezreal: { role: "ADC", color: "#8A7142" },
-  Thresh: { role: "SUPPORT", color: "#47766D" },
-  Leona: { role: "SUPPORT", color: "#8D6740" },
-  Braum: { role: "SUPPORT", color: "#497486" },
-  Nami: { role: "SUPPORT", color: "#427B83" },
-};
-
-// Rôle par défaut déduit du premier tag Data Dragon quand il n'y a pas de surcharge.
-const tagToRole: Record<string, Role> = {
-  Fighter: "TOP",
-  Tank: "TOP",
-  Mage: "MID",
-  Assassin: "MID",
-  Marksman: "ADC",
-  Support: "SUPPORT",
+// Data Dragon ne fournit pas de couleur : ces surcharges locales sont prioritaires.
+const championOverrides: Record<string, { color: string }> = {
+  Garen: { color: "#9D352C" },
+  Camille: { color: "#486572" },
+  Ornn: { color: "#963725" },
+  Fiora: { color: "#78648A" },
+  Graves: { color: "#6F4936" },
+  Diana: { color: "#606E8D" },
+  JarvanIV: { color: "#8B7041" },
+  Ekko: { color: "#547E73" },
+  Ahri: { color: "#9A4455" },
+  Yasuo: { color: "#516A73" },
+  Syndra: { color: "#59446D" },
+  Viktor: { color: "#80604B" },
+  Jhin: { color: "#703A40" },
+  Kaisa: { color: "#654A72" },
+  Caitlyn: { color: "#536982" },
+  Ezreal: { color: "#8A7142" },
+  Thresh: { color: "#47766D" },
+  Leona: { color: "#8D6740" },
+  Braum: { color: "#497486" },
+  Nami: { color: "#427B83" },
 };
 
 async function fetchChampions(signal?: AbortSignal): Promise<Champion[]> {
@@ -83,52 +71,51 @@ async function fetchChampions(signal?: AbortSignal): Promise<Champion[]> {
         id: champion.id,
         name: champion.name,
         title: champion.title.charAt(0).toUpperCase() + champion.title.slice(1),
-        role: override?.role ?? tagToRole[champion.tags[0]] ?? "MID",
         color: override?.color ?? DEFAULT_COLOR,
       };
     })
     .sort((first, second) => first.name.localeCompare(second.name, "fr"));
 }
 
-const roles: Role[] = ["TOP", "JUNGLE", "MID", "ADC", "SUPPORT"];
 const MAX_INVENTORY_SIZE = 6;
 // À ce niveau d'ennui, le champion s'enfuit de l'équipe.
 const MAX_BOREDOM = 6;
+// Surexposition : +2 à chaque partie jouée d'affilée avec le champion (à partir de la 2e), −1 à
+// chaque partie jouée avec un autre. Au-delà de MAX_OVEREXPOSURE, le champion est supprimé.
+const MAX_OVEREXPOSURE = 6;
+const OVEREXPOSURE_GAIN = 2;
+const OVEREXPOSURE_DECAY = 1;
+// La prochaine partie d'affilée ferait dépasser la limite : le champion est en danger.
+const overexposureAtRisk = (overexposure: number) =>
+  overexposure + OVEREXPOSURE_GAIN > MAX_OVEREXPOSURE;
 
 // Le niveau monte d'un cran à chaque partie gagnée avec le champion.
 const levelOf = (champion: { wins: number }) => 1 + champion.wins;
 
 // ---------- Points de run ----------
-// Victoire +10, défaite -10. Chaque montée de niveau rapporte des points qui croissent de 50 % par
-// niveau (niv. 1 = 0). À chaque victoire, chaque champion de l'équipe rapporte aussi un petit
-// bonus qui grandit de la même façon : mieux vaut plusieurs champions montés qu'un seul.
-// Perdre un champion coûte la moitié des points que ses niveaux ont rapportés. Le score ne
+// Victoire +10, défaite -10. Les montées de niveau rapportent de moins en moins (6, 5, 4, 3 puis
+// 2 points) : monter un seul champion très haut rapporte peu. À chaque victoire, le bonus d'équipe
+// dépend du nombre de champions montés (niveau 2 ou plus) et grandit plus vite que ce nombre
+// (1, 3, 6, 10, 15, 21) : faire tourner l'équipe rapporte bien plus que jouer un ou deux champions.
+// Perdre un champion sur une défaite coûte la totalité des points que ses niveaux ont rapportés ;
+// le perdre autrement (fuite, surexposition, suppression) en coûte la moitié. Le score ne
 // descend jamais sous 0.
 const WIN_POINTS = 10;
 const LOSS_POINTS = 10;
-const LEVEL_GROWTH = 1.5;
-const levelUpPoints = (level: number) =>
-  level < 2 ? 0 : Math.round(5 * LEVEL_GROWTH ** (level - 2));
-const teamBonusPoints = (level: number) =>
-  level < 2 ? 0 : Math.round(LEVEL_GROWTH ** (level - 2));
+const levelUpPoints = (level: number) => (level < 2 ? 0 : Math.max(2, 8 - level));
+const teamBonusPoints = (leveledChampions: number) =>
+  (leveledChampions * (leveledChampions + 1)) / 2;
 const championValue = (level: number) => {
   let total = 0;
   for (let step = 2; step <= level; step += 1) total += levelUpPoints(step);
   return total;
 };
-const lossPenalty = (level: number) => Math.round(championValue(level) / 2);
+const lossPenalty = (level: number, reason?: string) =>
+  reason === "defeat" ? championValue(level) : Math.round(championValue(level) / 2);
 
 const signed = (value: number) => `${value < 0 ? "−" : "+"}${Math.abs(value)}`;
 const formatGames = (value: number) => `${value} partie${value > 1 ? "s" : ""}`;
 const formatPoints = (value: number) => `${value} point${Math.abs(value) > 1 ? "s" : ""}`;
-
-const roleLabels: Record<Role, string> = {
-  TOP: "Voie du haut",
-  JUNGLE: "Jungle",
-  MID: "Voie du milieu",
-  ADC: "Carry AD",
-  SUPPORT: "Support",
-};
 
 const imageUrl = (id: string) => `${DDRAGON}/cdn/img/champion/splash/${id}_0.jpg`;
 
@@ -141,12 +128,9 @@ function shuffle<T>(items: T[]) {
   return copy;
 }
 
+// Trois starters différents, tirés au hasard parmi tous les champions.
 function drawTeam(catalog: Champion[]) {
-  return shuffle(roles)
-    .map((role) => catalog.filter((champion) => champion.role === role))
-    .filter((pool) => pool.length > 0)
-    .slice(0, 3)
-    .map((pool) => pool[Math.floor(Math.random() * pool.length)]);
+  return shuffle(catalog).slice(0, 3);
 }
 
 type StoredInventoryChampion = Champion & Partial<Omit<InventoryChampion, keyof Champion>>;
@@ -166,6 +150,8 @@ function limitInventory(items: StoredInventoryChampion[]): InventoryChampion[] {
       wins: Math.max(item.wins ?? 0, 0),
       games: Math.max(item.games ?? 0, 0),
       boredom: Math.min(Math.max(item.boredom ?? 0, 0), MAX_BOREDOM - 1),
+      streak: Math.max(item.streak ?? 0, 0),
+      overexposure: Math.min(Math.max(item.overexposure ?? 0, 0), MAX_OVEREXPOSURE),
       addedAt,
       syncedAt: item.syncedAt ?? addedAt,
     });
@@ -271,6 +257,8 @@ type CardProgress = {
   games: number;
   wins: number;
   boredom: number;
+  overexposure: number;
+  streak: number;
   favorite: boolean;
 };
 
@@ -314,15 +302,11 @@ function ChampionCard({
       role={selectable && !locked ? "button" : undefined}
       tabIndex={selectable && !locked && !selectionState ? 0 : undefined}
       aria-label={
-        selectable && !locked ? `Choisir ${champion.name}, ${roleLabels[champion.role]}` : undefined
+        selectable && !locked ? `Choisir ${champion.name}` : undefined
       }
     >
       <img src={imageUrl(champion.id)} alt={`Portrait de ${champion.name}`} />
       <div className="card-shade" />
-      <div className="role-tag">
-        <span />
-        {champion.role}
-      </div>
       {starter && (
         <div className="starter-tag" title="Champion starter de la run">
           <Icon name="star" size={11} />
@@ -330,7 +314,6 @@ function ChampionCard({
         </div>
       )}
       <div className="card-copy">
-        {!compact && <p>{roleLabels[champion.role]}</p>}
         <h3>{champion.name}</h3>
         <span>{champion.title}</span>
         {progress && (
@@ -343,8 +326,7 @@ function ChampionCard({
               Niv. {progress.level}
             </b>
             <em>
-              {progress.games} partie{progress.games > 1 ? "s" : ""} · {progress.wins} victoire
-              {progress.wins > 1 ? "s" : ""}
+              {progress.games} partie{progress.games > 1 ? "s" : ""}
             </em>
             <div
               className={`boredom ${progress.boredom >= MAX_BOREDOM - 1 ? "high" : ""}`}
@@ -355,6 +337,19 @@ function ChampionCard({
               <em>Ennui</em>
               {Array.from({ length: MAX_BOREDOM }, (_, step) => (
                 <i key={step} className={step < progress.boredom ? "on" : ""} />
+              ))}
+            </div>
+            <div
+              className={`boredom overexposure ${
+                progress.streak > 0 && overexposureAtRisk(progress.overexposure) ? "high" : ""
+              }`}
+              role="img"
+              aria-label={`Surexposition ${progress.overexposure} sur ${MAX_OVEREXPOSURE}`}
+              title={`Surexposition ${progress.overexposure}/${MAX_OVEREXPOSURE} : +${OVEREXPOSURE_GAIN} par game jouée avec lui d'affilée (dès la 2e), −${OVEREXPOSURE_DECAY} par game avec un autre champion. Au-delà de ${MAX_OVEREXPOSURE} : supprimé`}
+            >
+              <em>Surexpo</em>
+              {Array.from({ length: MAX_OVEREXPOSURE }, (_, step) => (
+                <i key={step} className={step < progress.overexposure ? "on" : ""} />
               ))}
             </div>
           </div>
@@ -401,6 +396,51 @@ function saveWheelSpins(spins: WheelSpins) {
     // ignoré
   }
 }
+// Champion de remplacement : tiré au hasard parmi tous les champions du jeu quand celui à jouer
+// n'est pas disponible. Il n'entre pas dans l'inventaire, mais la prochaine partie jouée avec lui
+// (après le tirage) compte pour la capture ; il est consommé par cette partie.
+const WHEEL_SUBSTITUTE_KEY = "rift-vault-wheel-substitute";
+type WheelSubstitute = { championId: string; drawnAt: number };
+function loadSubstitute(): WheelSubstitute | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WHEEL_SUBSTITUTE_KEY) ?? "null");
+    if (raw && typeof raw.championId === "string" && typeof raw.drawnAt === "number") {
+      return { championId: raw.championId, drawnAt: raw.drawnAt };
+    }
+  } catch {
+    // ignoré
+  }
+  return null;
+}
+// Parties jouées avec un remplaçant : elles comptent aussi pour les points (±10) et l'ennui.
+// Gardées à part, car le remplaçant est retiré dès que la partie est vue (onglet Historique
+// compris), parfois avant que la synchronisation ne compte les points.
+const SUBSTITUTE_MATCHES_KEY = "rift-vault-substitute-matches";
+function loadSubstituteMatches(): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SUBSTITUTE_MATCHES_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
+}
+function addSubstituteMatch(matchId: string) {
+  try {
+    const ids = [matchId, ...loadSubstituteMatches().filter((id) => id !== matchId)];
+    localStorage.setItem(SUBSTITUTE_MATCHES_KEY, JSON.stringify(ids.slice(0, 50)));
+  } catch {
+    // ignoré
+  }
+}
+function saveSubstitute(substitute: WheelSubstitute | null) {
+  try {
+    if (substitute) localStorage.setItem(WHEEL_SUBSTITUTE_KEY, JSON.stringify(substitute));
+    else localStorage.removeItem(WHEEL_SUBSTITUTE_KEY);
+  } catch {
+    // ignoré
+  }
+}
+
 const SPIN_DURATION_MS = 5000;
 
 // Une entrée de la roue est soit un champion, soit un texte libre (sans `champion`).
@@ -508,8 +548,8 @@ function loadWheelEntries(): WheelEntry[] {
       // Ancien format : le champion était stocké à plat dans l'entrée.
       const champion =
         item.champion ??
-        (item.title && item.role && item.color
-          ? { id: item.id, name: item.name, title: item.title, role: item.role, color: item.color }
+        (item.title && item.color
+          ? { id: item.id, name: item.name, title: item.title, color: item.color }
           : undefined);
       return [{ id: item.id, name: item.name, weight, champion }];
     });
@@ -641,11 +681,14 @@ function WheelResultDialog({
   winner,
   feedback,
   onAdd,
+  onReroll,
   onClose,
 }: {
   winner: WheelWinner;
   feedback: "" | "added" | "full" | "no-run";
   onAdd: () => void;
+  // Présent seulement si le joueur était MVP et n'a pas encore gardé ce tirage.
+  onReroll?: () => void;
   onClose: () => void;
 }) {
   const miss = isMissEntry(winner);
@@ -701,6 +744,17 @@ function WheelResultDialog({
             Ajouter à l'inventaire
           </button>
         )}
+        {onReroll && (
+          <>
+            <button className="secondary-button" onClick={onReroll}>
+              <Icon name="wheel" />
+              Relancer la roue
+            </button>
+            <p className="wheel-hint">
+              Bonus MVP : relancer abandonne ce tirage. Ajouter le champion met fin aux lancers.
+            </p>
+          </>
+        )}
         {feedback === "added" && <p className="wheel-hint">Ajouté à l'inventaire.</p>}
         {feedback === "full" && (
           <p className="inventory-notice">
@@ -729,10 +783,17 @@ function ChampionWheel({
   catalog,
   catalogLoading,
   onAddToInventory,
+  team,
+  teamFull,
+  onRemoveFromTeam,
 }: {
   catalog: Champion[];
   catalogLoading: boolean;
   onAddToInventory: (champion: Champion) => "added" | "full" | "no-run";
+  team: InventoryChampion[];
+  // Équipe complète : la roue est bloquée tant qu'aucune place n'est libérée.
+  teamFull: boolean;
+  onRemoveFromTeam: (championId: string) => void;
 }) {
   const [entries, setEntries] = useState<WheelEntry[]>(loadWheelEntries);
   const [entryType, setEntryType] = useState<EntryType>("champion");
@@ -746,6 +807,10 @@ function ChampionWheel({
   const [spins, setSpins] = useState<WheelSpins | null>(loadWheelSpins);
   const spinsLeft = spins ? Math.max(spins.allowed - spins.used, 0) : Infinity;
   const [manual, setManual] = useState(() => localStorage.getItem(WHEEL_MANUAL_KEY) === "1");
+  const [substitute, setSubstitute] = useState<WheelSubstitute | null>(loadSubstitute);
+  const substituteChampion = substitute
+    ? catalog.find((champion) => champion.id === substitute.championId)
+    : undefined;
   // Popup du résultat : s'ouvre à l'arrêt de la roue ; la clé relance l'animation à chaque tirage.
   const [resultOpen, setResultOpen] = useState(false);
   const [resultKey, setResultKey] = useState(0);
@@ -899,7 +964,7 @@ function ChampionWheel({
   }
 
   function spin() {
-    if (spinning || entries.length < 2 || spinsLeft <= 0) return;
+    if (spinning || entries.length < 2 || spinsLeft <= 0 || teamFull) return;
     if (spins) {
       const used = { ...spins, used: spins.used + 1 };
       saveWheelSpins(used);
@@ -920,8 +985,43 @@ function ChampionWheel({
 
   function addWinner() {
     if (!winner?.champion) return;
-    setFeedback(onAddToInventory(winner.champion));
+    const result = onAddToInventory(winner.champion);
+    setFeedback(result);
+    // Garder le tirage consomme les lancers restants : la roue ne peut plus être relancée.
+    if (result === "added" && spins && spins.used < spins.allowed) {
+      const locked = { ...spins, used: spins.allowed };
+      saveWheelSpins(locked);
+      setSpins(locked);
+    }
   }
+
+  // Tire un champion au hasard parmi tous ceux du jeu, quand celui à jouer n'est pas disponible
+  // dans la sélection. Il n'est pas ajouté à l'inventaire.
+  function drawSubstitute() {
+    if (!catalog.length) return;
+    const pool =
+      catalog.length > 1 && substitute
+        ? catalog.filter((champion) => champion.id !== substitute.championId)
+        : catalog;
+    const champion = pool[Math.floor(Math.random() * pool.length)];
+    const next = { championId: champion.id, drawnAt: Date.now() };
+    saveSubstitute(next);
+    setSubstitute(next);
+  }
+
+  function clearSubstitute() {
+    saveSubstitute(null);
+    setSubstitute(null);
+  }
+
+  // Relance proposée dans le résultat : seulement pour un MVP à qui il reste un lancer.
+  const canReroll =
+    !!spins &&
+    spins.allowed > 1 &&
+    spinsLeft > 0 &&
+    feedback !== "added" &&
+    entries.length >= 2 &&
+    !teamFull;
 
   let cursor = 0;
   const slices = entries.map((entry, index) => {
@@ -1179,7 +1279,7 @@ function ChampionWheel({
           <button
             className="primary-button wheel-spin"
             onClick={spin}
-            disabled={spinning || entries.length < 2 || spinsLeft <= 0}
+            disabled={spinning || entries.length < 2 || spinsLeft <= 0 || teamFull}
           >
             <Icon name="wheel" />
             {spinning
@@ -1188,15 +1288,51 @@ function ChampionWheel({
                 ? "Ajoute au moins 2 entrées"
                 : spinsLeft <= 0
                   ? "Roue bloquée"
-                  : spins && spins.used > 0
-                    ? "Relancer la roue"
-                    : "Lancer la roue"}
+                  : teamFull
+                    ? "Équipe complète"
+                    : spins && spins.used > 0
+                      ? "Relancer la roue"
+                      : "Lancer la roue"}
           </button>
+          {teamFull && !spinning && (
+            <div className="wheel-team-full" role="status">
+              <p>
+                <strong>
+                  Équipe complète ({MAX_INVENTORY_SIZE}/{MAX_INVENTORY_SIZE}).
+                </strong>{" "}
+                Supprime un champion pour libérer une place avant de lancer la roue.
+              </p>
+              <ul>
+                {team.map((champion) => (
+                  <li key={champion.id}>
+                    <img src={imageUrl(champion.id)} alt="" />
+                    <span>
+                      <strong>{champion.name}</strong>
+                      <em>
+                        Niv. {levelOf(champion)}
+                        {lossPenalty(levelOf(champion)) > 0 &&
+                          ` · ${signed(-lossPenalty(levelOf(champion)))} pts`}
+                      </em>
+                    </span>
+                    <button
+                      onClick={() => onRemoveFromTeam(champion.id)}
+                      aria-label={`Supprimer ${champion.name} de l'équipe`}
+                      title={`Supprimer ${champion.name}`}
+                    >
+                      <Icon name="trash" size={15} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {spins && (
             <p className="wheel-hint">
               {spinsLeft > 0
                 ? `Lancers restants : ${spinsLeft}/${spins.allowed}${
-                    spins.allowed > 1 ? " (MVP : le 2e lancer remplace le 1er)" : ""
+                    spins.allowed > 1
+                      ? " (MVP : relance possible tant que le 1er tirage n'est pas ajouté)"
+                      : ""
                   }`
                 : "Plus de lancer : la prochaine victoire remplira la roue."}
             </p>
@@ -1208,12 +1344,44 @@ function ChampionWheel({
             </button>
           )}
 
+          <div className="wheel-substitute">
+            <p className="wheel-substitute-title">Champion indisponible dans la sélection ?</p>
+            {substituteChampion ? (
+              <>
+                <ChampionCard champion={substituteChampion} index={0} compact />
+                <p className="wheel-hint">
+                  Joue {substituteChampion.name} à la place : il n'entre pas dans l'inventaire, mais ta
+                  prochaine partie avec lui compte pour la capture, l'ennui de l'équipe et les points
+                  (+10 en victoire, −10 en défaite).
+                </p>
+                <div className="wheel-tools">
+                  <button className="wheel-link" onClick={drawSubstitute} disabled={catalogLoading}>
+                    Tirer un autre champion
+                  </button>
+                  <button className="wheel-link" onClick={clearSubstitute}>
+                    Annuler le remplacement
+                  </button>
+                </div>
+              </>
+            ) : (
+              <button
+                className="secondary-button"
+                onClick={drawSubstitute}
+                disabled={catalogLoading || !catalog.length}
+              >
+                <Icon name="wheel" />
+                Tirer un champion aléatoire
+              </button>
+            )}
+          </div>
+
           {winner && resultOpen && (
             <WheelResultDialog
               key={resultKey}
               winner={winner}
               feedback={feedback}
               onAdd={addWinner}
+              onReroll={canReroll ? spin : undefined}
               onClose={() => setResultOpen(false)}
             />
           )}
@@ -1462,36 +1630,83 @@ function updateWheelFromMatches(
   if (seen === null) return null;
 
   const seenIds = new Set(seen);
-  const latestWin = matches
+  const newMatches = matches.filter((match) => !seenIds.has(match.id) && !match.remake);
+
+  // La première partie jouée avec le champion de remplacement après son tirage compte pour la
+  // capture, puis le remplaçant est consommé (victoire ou défaite).
+  const substitute = loadSubstitute();
+  const substituteMatch = substitute
+    ? newMatches
+        .filter(
+          (match) =>
+            normalize(match.championName) === normalize(substitute.championId) &&
+            match.playedAt > substitute.drawnAt,
+        )
+        .sort((first, second) => first.playedAt - second.playedAt)[0]
+    : undefined;
+  if (substituteMatch) {
+    addSubstituteMatch(substituteMatch.id);
+    saveSubstitute(null);
+  }
+
+  const latestWin = newMatches
     .filter(
       (match) =>
-        !seenIds.has(match.id) &&
-        !match.remake &&
         match.win &&
-        // Comme pour les points : seules comptent les parties jouées avec un champion de l'équipe.
-        team.some(
-          (champion) =>
-            normalize(champion.id) === normalize(match.championName) &&
-            match.playedAt > champion.syncedAt,
-        ),
+        // Comme pour les points : seules comptent les parties jouées avec un champion de l'équipe,
+        // ou la partie jouée avec le champion de remplacement.
+        (match === substituteMatch ||
+          team.some(
+            (champion) =>
+              normalize(champion.id) === normalize(match.championName) &&
+              match.playedAt > champion.syncedAt,
+          )),
     )
     .sort((first, second) => second.playedAt - first.playedAt)[0];
   if (!latestWin) return null;
 
-  if (!latestWin.victims) {
+  return fillWheelFromMatch(latestWin, catalog);
+}
+
+// Remplit la roue avec les stats d'une victoire et règle les lancers (2 si MVP). Sert après une
+// synchro, et depuis l'historique pour refaire la roue d'une partie choisie à la main.
+function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNotice | null {
+  if (!match.victims) {
     return {
       title: "Roue inchangée",
       lines: [
-        `Victoire avec ${latestWin.championName}, mais le détail des kills n'est pas disponible pour cette partie.`,
+        `Victoire avec ${match.championName}, mais le détail des kills n'est pas disponible pour cette partie.`,
       ],
     };
   }
 
+  const entries = buildWheelEntries(match, catalog);
+  try {
+    localStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    return null;
+  }
+  const isMvp = match.rating?.badge === "MVP";
+  saveWheelSpins({ matchId: String(match.id), allowed: isMvp ? 2 : 1, used: 0 });
+  return {
+    title: "Roue mise à jour",
+    lines: [
+      `Victoire avec ${match.championName} : ${entries
+        .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
+        .join(" · ")}`,
+      isMvp ? "MVP de la partie : 2 lancers de roue." : "1 seul lancer de roue.",
+    ],
+  };
+}
+
+// Entrées de la roue pour une victoire, sans rien enregistrer (sert aussi d'aperçu).
+function buildWheelEntries(match: MatchSummary, catalog: Champion[]): WheelEntry[] {
+  if (!match.victims) return [];
   // Chaque champion tué reçoit 5 % par kill. Les assists ne comptent pas champion par champion :
   // leur total (3 % chacun) est partagé à parts égales entre les champions tués. Le reste de la
   // roue va à « Dans le cul ».
-  const killed = latestWin.victims.filter((victim) => victim.count > 0);
-  const totalAssists = latestWin.victims.reduce(
+  const killed = match.victims.filter((victim) => victim.count > 0);
+  const totalAssists = match.victims.reduce(
     (total, victim) => total + (victim.assists ?? 0),
     0,
   );
@@ -1516,23 +1731,84 @@ function updateWheelFromMatches(
   if (missPercent >= 0.1) {
     entries.push({ id: "text:miss", name: MISS_ENTRY_NAME, weight: missPercent });
   }
+  return entries;
+}
 
-  try {
-    localStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
-  } catch {
-    return null;
-  }
-  const isMvp = latestWin.rating?.badge === "MVP";
-  saveWheelSpins({ matchId: String(latestWin.id), allowed: isMvp ? 2 : 1, used: 0 });
-  return {
-    title: "Roue mise à jour",
-    lines: [
-      `Victoire avec ${latestWin.championName} : ${entries
-        .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
-        .join(" · ")}`,
-      isMvp ? "MVP de la partie : 2 lancers de roue." : "1 seul lancer de roue.",
-    ],
-  };
+// Confirmation avant de remplacer la roue par celle d'une victoire de l'historique.
+function FillWheelDialog({
+  match,
+  catalog,
+  onConfirm,
+  onClose,
+}: {
+  match: MatchSummary;
+  catalog: Champion[];
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const entries = buildWheelEntries(match, catalog);
+  const isMvp = match.rating?.badge === "MVP";
+  const played = catalog.find((item) => normalize(item.id) === normalize(match.championName));
+
+  // Rendue dans <body> : dans la page (animée avec transform), le position: fixed se calerait sur
+  // la page au lieu de l'écran et la popup apparaîtrait trop bas.
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal wheel-modal fill-wheel-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="fill-wheel-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+        <div className="eyebrow">
+          <Icon name="wheel" size={16} />
+          REMPLIR LA ROUE
+        </div>
+        <h2 id="fill-wheel-title">Remplacer la roue ?</h2>
+        <p className="wheel-hint">
+          Victoire avec {played?.name ?? match.championName} · {match.kills} / {match.deaths} /{" "}
+          {match.assists} · {formatAgo(match.playedAt)}
+        </p>
+
+        <ul className="fill-wheel-entries">
+          {entries.map((entry) => (
+            <li key={entry.id} className={isMissEntry(entry) ? "miss" : ""}>
+              {entry.champion ? (
+                <img src={imageUrl(entry.champion.id)} alt="" loading="lazy" />
+              ) : (
+                <span className="fill-wheel-dot" />
+              )}
+              <strong>{wheelLabel(entry)}</strong>
+              <em>{formatPercent(entry.weight)}</em>
+            </li>
+          ))}
+        </ul>
+
+        <p className="wheel-hint">
+          {isMvp ? "MVP de la partie : 2 lancers." : "1 lancer."} La roue actuelle et ses lancers
+          restants seront remplacés.
+        </p>
+        <button className="primary-button" onClick={onConfirm}>
+          <Icon name="check" />
+          Remplir la roue
+        </button>
+        <button className="wheel-link" onClick={onClose}>
+          Annuler
+        </button>
+      </div>
+    </div>,
+    document.body,
+  );
 }
 
 function WheelNoticeBanner({
@@ -1833,11 +2109,20 @@ function formatAgo(timestamp: number) {
 const formatDuration = (seconds: number) =>
   `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
-function MatchHistory({ catalog }: { catalog: Champion[] }) {
+function MatchHistory({
+  catalog,
+  onFillWheel,
+}: {
+  catalog: Champion[];
+  // Remplit la roue avec les stats d'une victoire (secours si la roue ne s'est pas mise à jour).
+  onFillWheel: (match: MatchSummary) => void;
+}) {
   // Le Riot ID se saisit dans la barre du haut ; la synchronisation y enregistre les parties.
   const [{ riotId, result, fetchedAt }] = useState(loadStoredHistory);
   // Parties dont les détails sont déployés.
   const [openMatches, setOpenMatches] = useState<Set<string>>(() => new Set());
+  // Victoire dont on propose de reprendre la roue (popup de confirmation ouverte).
+  const [wheelMatch, setWheelMatch] = useState<MatchSummary | null>(null);
   const toggleMatch = (id: string) =>
     setOpenMatches((current) => {
       const next = new Set(current);
@@ -2032,6 +2317,26 @@ function MatchHistory({ catalog }: { catalog: Champion[] }) {
                     <div className="history-result">
                       <strong>{match.remake ? "Remake" : match.win ? "Victoire" : "Défaite"}</strong>
                       <span>{formatAgo(match.playedAt)}</span>
+                      {match.win && !match.remake && (
+                        <button
+                          className="history-wheel-button"
+                          disabled={!hasVictims}
+                          title={
+                            hasVictims
+                              ? "Remplace la roue actuelle par celle de cette victoire"
+                              : "Détail des kills indisponible pour cette partie"
+                          }
+                          onClick={(event) => {
+                            // Le clic ne doit pas déplier la ligne.
+                            event.stopPropagation();
+                            setWheelMatch(match);
+                          }}
+                          onKeyDown={(event) => event.stopPropagation()}
+                        >
+                          <Icon name="wheel" size={13} />
+                          Remplir la roue
+                        </button>
+                      )}
                     </div>
                     {expandable ? <i className="history-chevron" aria-hidden="true" /> : <i />}
                   </div>
@@ -2066,6 +2371,18 @@ function MatchHistory({ catalog }: { catalog: Champion[] }) {
           </ul>
         </>
       )}
+
+      {wheelMatch && (
+        <FillWheelDialog
+          match={wheelMatch}
+          catalog={catalog}
+          onConfirm={() => {
+            onFillWheel(wheelMatch);
+            setWheelMatch(null);
+          }}
+          onClose={() => setWheelMatch(null)}
+        />
+      )}
     </section>
   );
 }
@@ -2079,20 +2396,19 @@ type LostChampion = Champion & {
   level?: number;
   games?: number;
   wins?: number;
-  reason?: "removed" | "fled" | "defeat";
+  reason?: "removed" | "fled" | "defeat" | "overexposed";
   penalty?: number; // points perdus avec ce champion
 };
 
 function toLost(
   champion: InventoryChampion,
   lostAt: number,
-  reason: "removed" | "fled" | "defeat",
+  reason: "removed" | "fled" | "defeat" | "overexposed",
 ): LostChampion {
   return {
     id: champion.id,
     name: champion.name,
     title: champion.title,
-    role: champion.role,
     color: champion.color,
     quantity: champion.quantity,
     lostAt,
@@ -2100,7 +2416,7 @@ function toLost(
     games: champion.games,
     wins: champion.wins,
     reason,
-    penalty: lossPenalty(levelOf(champion)),
+    penalty: lossPenalty(levelOf(champion), reason),
   };
 }
 type CurrentRun = {
@@ -2109,6 +2425,10 @@ type CurrentRun = {
   lost: LostChampion[];
   points: number;
   games: number; // parties comptabilisées dans la run
+  winStreak: number; // victoires d'affilée (parties comptabilisées), remis à 0 par une défaite
+  // Tirage gagné par STREAK_FOR_REWARD victoires d'affilée, pas encore utilisé. Il reste acquis
+  // même si une défaite remet la série à 0 avant le tirage.
+  streakReward: boolean;
 };
 type RunRecord = {
   number: number;
@@ -2127,7 +2447,12 @@ const emptyCurrentRun = (): CurrentRun => ({
   lost: [],
   points: 0,
   games: 0,
+  winStreak: 0,
+  streakReward: false,
 });
+
+// Victoires d'affilée nécessaires pour gagner le tirage d'un champion aléatoire.
+const STREAK_FOR_REWARD = 3;
 
 function loadRunLog(): RunLog {
   const empty = { current: emptyCurrentRun(), history: [] };
@@ -2176,7 +2501,6 @@ function LostList({ lost, finished }: { lost: LostChampion[]; finished: boolean 
             </strong>
             <span>
               {[
-                roleLabels[champion.role] ?? champion.role,
                 champion.level ? `Niv. ${champion.level}` : null,
                 champion.games ? `${champion.games} partie${champion.games > 1 ? "s" : ""}` : null,
                 champion.penalty ? `${signed(-champion.penalty)} pts` : null,
@@ -2187,6 +2511,7 @@ function LostList({ lost, finished }: { lost: LostChampion[]; finished: boolean 
           </div>
           <em>
             {champion.reason === "fled" ? "S'est enfui · " : ""}
+            {champion.reason === "overexposed" ? "Surexposé · " : ""}
             {champion.reason === "defeat" ? "Défaite · " : ""}
             {finished && index === lost.length - 1 ? "Dernier champion · " : ""}
             {formatDateTime(champion.lostAt)}
@@ -2264,22 +2589,16 @@ function computeHallOfFame(
   // Totaux par champion, toutes runs confondues.
   const byChampion = new Map<
     string,
-    { champion: Champion; games: number; wins: number; runs: Set<number>; lost: number; fled: number }
+    { champion: Champion; games: number; runs: Set<number> }
   >();
   for (const stint of stints) {
     const totals = byChampion.get(stint.champion.id) ?? {
       champion: stint.champion,
       games: 0,
-      wins: 0,
       runs: new Set<number>(),
-      lost: 0,
-      fled: 0,
     };
     totals.games += stint.games;
-    totals.wins += stint.wins;
     totals.runs.add(stint.run);
-    if (stint.lost) totals.lost += 1;
-    if (stint.reason === "fled") totals.fled += 1;
     byChampion.set(stint.champion.id, totals);
   }
   const champions = [...byChampion.values()];
@@ -2312,32 +2631,6 @@ function computeHallOfFame(
       champion: topLevel.champion,
       value: `Niv. ${topLevel.level}`,
       detail: `${topLevel.champion.name} · ${runLabel(topLevel.run)}`,
-    });
-  }
-
-  const mostWins = best(champions, (item) => item.wins);
-  if (mostWins) {
-    entries.push({
-      key: "most-wins",
-      label: "Le plus victorieux",
-      champion: mostWins.champion,
-      value: mostWins.champion.name,
-      detail: `${plural(mostWins.wins, "victoire")} en ${plural(mostWins.games, "partie")}`,
-    });
-  }
-
-  // Taux de victoire : au moins 5 parties, pour éviter un 100 % sur une seule partie.
-  const bestRate = best(
-    champions.filter((item) => item.games >= 5),
-    (item) => item.wins / item.games,
-  );
-  if (bestRate) {
-    entries.push({
-      key: "best-rate",
-      label: "Meilleur taux de victoire",
-      champion: bestRate.champion,
-      value: `${Math.round((bestRate.wins / bestRate.games) * 100)} %`,
-      detail: `${bestRate.champion.name} · ${bestRate.wins}/${bestRate.games} (5 parties min.)`,
     });
   }
 
@@ -2378,49 +2671,6 @@ function computeHallOfFame(
       label: "Run la plus longue",
       value: plural(longestRun.games, "partie"),
       detail: `${runLabel(longestRun.number)}${longestRun.span ? ` · ${formatSpan(longestRun.span)}` : ""}`,
-    });
-  }
-
-  const starters = new Map<string, { champion: Champion; count: number }>();
-  for (const starter of [
-    ...history.map((record) => record.starter),
-    ...(runStarted ? [current.starter] : []),
-  ]) {
-    if (!starter) continue;
-    const entry = starters.get(starter.id) ?? { champion: starter, count: 0 };
-    entry.count += 1;
-    starters.set(starter.id, entry);
-  }
-  const favoriteStarter = best([...starters.values()], (item) => item.count);
-  if (favoriteStarter) {
-    entries.push({
-      key: "starter",
-      label: "Starter fétiche",
-      champion: favoriteStarter.champion,
-      value: favoriteStarter.champion.name,
-      detail: `Starter de ${plural(favoriteStarter.count, "run")}`,
-    });
-  }
-
-  const mostLost = best(champions, (item) => item.lost);
-  if (mostLost) {
-    entries.push({
-      key: "most-lost",
-      label: "Le plus souvent perdu",
-      champion: mostLost.champion,
-      value: mostLost.champion.name,
-      detail: `Perdu ${mostLost.lost} fois`,
-    });
-  }
-
-  const runaway = best(champions, (item) => item.fled);
-  if (runaway) {
-    entries.push({
-      key: "runaway",
-      label: "Le grand fugueur",
-      champion: runaway.champion,
-      value: runaway.champion.name,
-      detail: `S'est enfui ${runaway.fled} fois (ennui)`,
     });
   }
 
@@ -2516,16 +2766,26 @@ function RunLogPage({
             aux niveaux 2, 3, 4… Le niveau 1 ne rapporte rien.
           </li>
           <li>
-            <b>Bonus d'équipe</b> à chaque victoire : chaque champion de niveau 2 ou plus rapporte{" "}
-            {[2, 3, 4, 5, 6, 7, 8].map(teamBonusPoints).join(", ")}… point(s) selon son niveau.
+            <b>Bonus d'équipe</b> à chaque victoire, selon le nombre de champions de niveau 2 ou plus
+            dans l'équipe :{" "}
+            {Array.from({ length: MAX_INVENTORY_SIZE }, (_, index) => index + 1)
+              .map((count) => `${count} → ${signed(teamBonusPoints(count))}`)
+              .join(", ")}
+            . Fais tourner ton équipe : plusieurs champions montés rapportent bien plus qu'un seul.
           </li>
           <li>
-            <b>Champion perdu</b> (défaite, fuite ou suppression) : la moitié des points que ses
-            niveaux ont rapportés. Un niveau 1 ne coûte rien.
+            <b>Champion perdu sur une défaite</b> : la totalité des points que ses niveaux ont
+            rapportés. <b>Fuite, surexposition ou suppression</b> : la moitié. Un niveau 1 ne coûte
+            rien.
           </li>
           <li>
             Seules comptent les parties jouées avec un champion de ton inventaire : les autres sont
             ignorées (points, niveaux, ennui et roue).
+          </li>
+          <li>
+            <b>Remplaçant</b> (tiré dans l'onglet Roue) : sa partie rapporte +10 en victoire ou coûte
+            −10 en défaite, fait s'ennuyer l'équipe et compte pour la roue, sans niveau ni bonus
+            d'équipe.
           </li>
           <li>Le score d'une run ne descend jamais sous 0.</li>
         </ul>
@@ -2651,7 +2911,11 @@ function loadLastSync(): number | null {
 }
 
 // Un champion qui quitte l'équipe : fuite (ennui) ou défaite avec lui.
-type FledChampion = { champion: InventoryChampion; at: number; reason: "fled" | "defeat" };
+type FledChampion = {
+  champion: InventoryChampion;
+  at: number;
+  reason: "fled" | "defeat" | "overexposed";
+};
 
 type PointsBreakdown = {
   wins: number;
@@ -2670,11 +2934,24 @@ type SyncOutcome = {
   points: PointsBreakdown;
   counted: number; // parties réellement prises en compte pour au moins un champion
   possiblyMissed: boolean; // plus de 20 parties depuis la dernière synchro : certaines sont hors historique
+  winStreak: number; // série de victoires après ces parties
+  streakReward: boolean; // tirage aléatoire disponible après ces parties
+  rewardEarned: boolean; // la série vient d'atteindre STREAK_FOR_REWARD pendant cette synchro
 };
 
 // Rejoue les parties dans l'ordre : chaque champion présent à la fin d'une partie qu'il n'a pas
 // encore comptée gagne en niveau (victoire) ou s'ennuie (autre champion joué). À MAX_BOREDOM d'ennui, il part.
-function applyMatches(inventory: InventoryChampion[], history: HistoryResult): SyncOutcome {
+function applyMatches(
+  inventory: InventoryChampion[],
+  history: HistoryResult,
+  substituteMatchIds: Set<string> = new Set(),
+  streakBefore: { winStreak: number; streakReward: boolean } = {
+    winStreak: 0,
+    streakReward: false,
+  },
+): SyncOutcome {
+  let { winStreak, streakReward } = streakBefore;
+  let rewardEarned = false;
   const matches = history.matches;
   const ordered = matches
     .filter((match) => !match.remake)
@@ -2694,11 +2971,22 @@ function applyMatches(inventory: InventoryChampion[], history: HistoryResult): S
 
   for (const match of ordered) {
     const eligible = team.filter((champion) => match.playedAt > champion.syncedAt);
-    // La partie ne compte que si le champion joué fait partie de l'équipe : sinon elle est
-    // ignorée (ni points, ni ennui, ni niveau).
+    // La partie ne compte que si le champion joué fait partie de l'équipe, ou si c'est la partie
+    // jouée avec le champion de remplacement : sinon elle est ignorée (ni points, ni ennui, ni niveau).
     const playedKey = normalize(match.championName);
-    if (!eligible.some((champion) => normalize(champion.id) === playedKey)) continue;
+    const playedFromTeam = eligible.some((champion) => normalize(champion.id) === playedKey);
+    // Remplaçant : ±10 points et ennui pour toute l'équipe, sans niveau, bonus d'équipe ni perte.
+    const isSubstitute = !playedFromTeam && substituteMatchIds.has(match.id);
+    if (!playedFromTeam && !(isSubstitute && eligible.length)) continue;
     counted += 1;
+
+    // Série de victoires : à STREAK_FOR_REWARD, le joueur gagne un tirage aléatoire. La série
+    // continue ensuite sans offrir d'autre tirage tant que celui-ci n'a pas été utilisé.
+    winStreak = match.win ? winStreak + 1 : 0;
+    if (winStreak >= STREAK_FOR_REWARD && !streakReward) {
+      streakReward = true;
+      rewardEarned = true;
+    }
 
     for (const champion of eligible) {
       champion.syncedAt = match.playedAt;
@@ -2709,32 +2997,48 @@ function applyMatches(inventory: InventoryChampion[], history: HistoryResult): S
           points.levelUps += levelUpPoints(levelOf(champion));
         }
         champion.boredom = 0; // il a rejoué : l'ennui retombe
+        // Dès la 2e partie d'affilée, la surexposition monte.
+        if (champion.streak > 0) champion.overexposure += OVEREXPOSURE_GAIN;
+        champion.streak += 1;
       } else {
         champion.boredom += 1;
+        champion.streak = 0; // un autre champion a été joué : la série s'arrête
+        champion.overexposure = Math.max(champion.overexposure - OVEREXPOSURE_DECAY, 0);
       }
     }
 
     if (match.win) points.wins += WIN_POINTS;
     else points.losses += LOSS_POINTS;
 
-    // Défaite : le champion joué est perdu. Les autres s'ennuient comme d'habitude.
-    const defeated = match.win
-      ? []
-      : eligible.filter((champion) => normalize(champion.id) === playedKey);
+    // Défaite : le champion joué est perdu. Victoire qui fait dépasser MAX_OVEREXPOSURE : il est
+    // supprimé pour surexposition. Les autres s'ennuient comme d'habitude.
+    const played = eligible.filter((champion) => normalize(champion.id) === playedKey);
+    const defeated = match.win ? [] : played;
+    const overexposed = match.win
+      ? played.filter((champion) => champion.overexposure > MAX_OVEREXPOSURE)
+      : [];
     const leaving = team.filter((champion) => champion.boredom >= MAX_BOREDOM);
-    if (defeated.length || leaving.length) {
+    const removed = [...defeated, ...overexposed, ...leaving];
+    if (removed.length) {
       defeated.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "defeat" }));
+      overexposed.forEach((champion) =>
+        fled.push({ champion, at: match.playedAt, reason: "overexposed" }),
+      );
       leaving.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "fled" }));
-      [...defeated, ...leaving].forEach((champion) => {
+      // Défaite : toute la valeur du champion ; fuite ou surexposition : la moitié.
+      defeated.forEach((champion) => {
+        points.lost += lossPenalty(levelOf(champion), "defeat");
+      });
+      [...overexposed, ...leaving].forEach((champion) => {
         points.lost += lossPenalty(levelOf(champion));
       });
-      team = team.filter(
-        (champion) => !defeated.includes(champion) && champion.boredom < MAX_BOREDOM,
-      );
+      team = team.filter((champion) => !removed.includes(champion));
     }
 
     // Bonus d'équipe : seuls comptent les champions encore là à la fin de la partie.
-    if (match.win) team.forEach((champion) => (points.team += teamBonusPoints(levelOf(champion))));
+    if (match.win && !isSubstitute) {
+      points.team += teamBonusPoints(team.filter((champion) => levelOf(champion) >= 2).length);
+    }
     if (!team.length) break;
   }
 
@@ -2751,6 +3055,9 @@ function applyMatches(inventory: InventoryChampion[], history: HistoryResult): S
     points,
     counted,
     possiblyMissed: (history.fetchedCount ?? matches.length) >= 20 && oldestMatch > oldestSynced,
+    winStreak,
+    streakReward,
+    rewardEarned,
   };
 }
 
@@ -2770,7 +3077,9 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
       text:
         reason === "defeat"
           ? `${champion.name} a perdu la game et quitte l'équipe.`
-          : `Votre champion ${champion.name} s'est enfui car il s'est senti délaissé.`,
+          : reason === "overexposed"
+            ? `${champion.name} a dépassé ${MAX_OVEREXPOSURE} de surexposition : supprimé.`
+            : `Votre champion ${champion.name} s'est enfui car il s'est senti délaissé.`,
     }),
   );
   outcome.levelUps.forEach(({ name, to }) =>
@@ -2801,6 +3110,14 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
         text: `${champion.name} s'ennuie (${champion.boredom}/${MAX_BOREDOM}) : joue-le avant qu'il ne s'enfuie.`,
       }),
     );
+  outcome.inventory
+    .filter((champion) => champion.streak > 0 && overexposureAtRisk(champion.overexposure))
+    .forEach((champion) =>
+      lines.push({
+        kind: "info",
+        text: `${champion.name} est surexposé (${champion.overexposure}/${MAX_OVEREXPOSURE}) : joue un autre champion, sinon une victoire de plus avec lui le supprime.`,
+      }),
+    );
   if (outcome.possiblyMissed) {
     lines.push({
       kind: "info",
@@ -2826,6 +3143,88 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
     title: `${outcome.counted} partie${outcome.counted > 1 ? "s" : ""} prise${outcome.counted > 1 ? "s" : ""} en compte`,
     lines,
   };
+}
+
+// Popup de la série de victoires : le joueur tire un champion aléatoire qui rejoint son équipe.
+function StreakRewardDialog({
+  teamFull,
+  onDraw,
+  onClose,
+}: {
+  teamFull: boolean;
+  onDraw: () => Champion | null;
+  onClose: () => void;
+}) {
+  const [drawn, setDrawn] = useState<Champion | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  function draw() {
+    if (drawn) return;
+    const champion = onDraw();
+    if (champion) setDrawn(champion);
+    else setFailed(true);
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal wheel-modal streak-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="streak-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+        <div className="eyebrow">
+          <Icon name="star" size={16} />
+          SÉRIE DE {STREAK_FOR_REWARD} VICTOIRES
+        </div>
+        <h2 id="streak-title">{drawn ? `${drawn.name} te rejoint !` : "Tu es en feu !"}</h2>
+
+        {drawn ? (
+          <>
+            <ChampionCard champion={drawn} index={0} compact />
+            <p className="wheel-hint">
+              Ajouté à l'inventaire. Ta série de victoires repart de 0.
+            </p>
+            <button className="wheel-link" onClick={onClose}>
+              Fermer
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="wheel-hint">
+              {STREAK_FOR_REWARD} victoires d'affilée : tu gagnes le droit de tirer un champion au
+              hasard parmi tous les champions du jeu. Il rejoint directement ton équipe.
+            </p>
+            {teamFull || failed ? (
+              <p className="inventory-notice">
+                Ton équipe est complète. Supprime un champion pour libérer une place, puis tire ta
+                récompense depuis l'inventaire : elle reste disponible.
+              </p>
+            ) : (
+              <button className="primary-button" onClick={draw}>
+                <Icon name="dice" />
+                Tirer mon champion
+              </button>
+            )}
+            <button className="wheel-link" onClick={onClose}>
+              Plus tard
+            </button>
+          </>
+        )}
+      </div>
+      {drawn && <WheelCelebration kind="confetti" />}
+    </div>
+  );
 }
 
 function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => void }) {
@@ -2858,7 +3257,11 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
               ? plural
                 ? "Des champions se sont enfuis"
                 : "Un champion s'est enfui"
-              : "Des champions ont quitté l'équipe"}
+              : fled.every((item) => item.reason === "overexposed")
+                ? plural
+                  ? "Des champions sont surexposés"
+                  : "Un champion est surexposé"
+                : "Des champions ont quitté l'équipe"}
         </h2>
         <ul className="fled-list">
           {fled.map(({ champion, reason }) => (
@@ -2869,12 +3272,14 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                 <p>
                   {reason === "defeat"
                     ? "Défaite sur la game : votre champion est perdu."
-                    : "Votre champion s'est enfui car il s'est senti délaissé."}
+                    : reason === "overexposed"
+                      ? `Surexposition au-delà de ${MAX_OVEREXPOSURE} : votre champion est supprimé.`
+                      : "Votre champion s'est enfui car il s'est senti délaissé."}
                 </p>
                 <em>
                   Niv. {levelOf(champion)} · {champion.games} partie{champion.games > 1 ? "s" : ""}
-                  {lossPenalty(levelOf(champion)) > 0 &&
-                    ` · ${signed(-lossPenalty(levelOf(champion)))} points`}
+                  {lossPenalty(levelOf(champion), reason) > 0 &&
+                    ` · ${signed(-lossPenalty(levelOf(champion), reason))} points`}
                 </em>
               </div>
             </li>
@@ -2933,7 +3338,6 @@ export default function App() {
   const [inventoryNotice, setInventoryNotice] = useState("");
   const [showAdd, setShowAdd] = useState(false);
   const [selectedId, setSelectedId] = useState("");
-  const [selectedManualRole, setSelectedManualRole] = useState<Role>("TOP");
   const [championCatalog, setChampionCatalog] = useState<Champion[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState(false);
@@ -2964,6 +3368,8 @@ export default function App() {
   const [riotId, setRiotId] = useState(() => loadStoredHistory().riotId);
   const [region, setRegion] = useState(() => loadStoredHistory().region);
   const [fledAlert, setFledAlert] = useState<FledChampion[] | null>(null);
+  // Popup du tirage gagné par une série de victoires.
+  const [rewardOpen, setRewardOpen] = useState(false);
   const [wheelNotice, setWheelNotice] = useState<WheelNotice | null>(null);
   // Change quand la roue est réécrite : la page Roue se recharge alors avec les nouvelles entrées.
   const [wheelVersion, setWheelVersion] = useState(0);
@@ -3093,6 +3499,8 @@ export default function App() {
             wins: 0,
             games: 0,
             boredom: 0,
+            streak: 0,
+            overexposure: 0,
             addedAt: now,
             syncedAt: now,
           });
@@ -3129,7 +3537,7 @@ export default function App() {
       setRun((current) => ({ ...current, started: true }));
       setRunLog((current) => ({
         ...current,
-        current: { startedAt: Date.now(), starter: champion, lost: [], points: 0, games: 0 },
+        current: { ...emptyCurrentRun(), startedAt: Date.now(), starter: champion },
       }));
     }
   }
@@ -3147,8 +3555,27 @@ export default function App() {
       return;
     }
     setInventoryNotice("");
-    addChampions([{ ...selectedChampion, role: selectedManualRole }]);
+    addChampions([selectedChampion]);
     setShowAdd(false);
+  }
+
+  // Récompense de série : un champion tiré au hasard parmi tous ceux du jeu (hors équipe actuelle)
+  // rejoint l'inventaire, puis la série de victoires repart de 0.
+  function drawStreakReward(): Champion | null {
+    const { run: currentRun, runLog: log, inventory: team, championCatalog: catalog } =
+      latest.current;
+    if (!currentRun.started || !log.current.streakReward) return null;
+    if (team.reduce((total, item) => total + item.quantity, 0) >= MAX_INVENTORY_SIZE) return null;
+    const owned = new Set(team.map((champion) => champion.id));
+    const pool = catalog.filter((champion) => !owned.has(champion.id));
+    if (!pool.length) return null;
+    const champion = pool[Math.floor(Math.random() * pool.length)];
+    addChampions([champion]);
+    setRunLog((current) => ({
+      ...current,
+      current: { ...current.current, winStreak: 0, streakReward: false },
+    }));
+    return champion;
   }
 
   function addWinnerToInventory(champion: Champion): "added" | "full" | "no-run" {
@@ -3224,11 +3651,22 @@ export default function App() {
   // niveaux et ennui de chaque champion de l'équipe.
   // Appelée à chaque récupération de l'historique : une nouvelle victoire met la roue à jour.
   function handleFetchedMatches(matches: MatchSummary[]) {
+    const hadSubstitute = loadSubstitute() !== null;
     const notice = updateWheelFromMatches(
       matches,
       latest.current.championCatalog,
       latest.current.inventory,
     );
+    // Remplaçant consommé par une défaite : la page Roue doit quand même le retirer.
+    if (!notice && hadSubstitute && !loadSubstitute()) setWheelVersion((version) => version + 1);
+    if (!notice) return;
+    setWheelNotice(notice);
+    setWheelVersion((version) => version + 1);
+  }
+
+  // Historique : refait la roue à partir d'une victoire choisie (si la mise à jour auto a raté).
+  function fillWheelFromHistory(match: MatchSummary) {
+    const notice = fillWheelFromMatch(match, latest.current.championCatalog);
     if (!notice) return;
     setWheelNotice(notice);
     setWheelVersion((version) => version + 1);
@@ -3299,13 +3737,29 @@ export default function App() {
         return;
       }
 
-      const outcome = applyMatches(current, data);
+      const currentLog = latest.current.runLog.current;
+      const outcome = applyMatches(current, data, new Set(loadSubstituteMatches()), {
+        winStreak: currentLog.winStreak ?? 0,
+        streakReward: currentLog.streakReward ?? false,
+      });
       commitInventory(
         outcome.inventory,
         outcome.fled.map(({ champion, at, reason }) => toLost(champion, at, reason)),
         pointsTotal(outcome.points),
         outcome.counted,
       );
+      // Série de victoires enregistrée, sauf si cette synchro a terminé la run.
+      if (outcome.inventory.length) {
+        setRunLog((log) => ({
+          ...log,
+          current: {
+            ...log.current,
+            winStreak: outcome.winStreak,
+            streakReward: outcome.streakReward,
+          },
+        }));
+        if (outcome.rewardEarned) setRewardOpen(true);
+      }
       const scoreAfter = Math.max(
         0,
         (latest.current.runLog.current.points ?? 0) + pointsTotal(outcome.points),
@@ -3490,6 +3944,15 @@ export default function App() {
             </p>
           )}
 
+          {/* En-tête sur toute la largeur, au-dessus des règles et des cartes. */}
+          <header className="hero-copy draw-hero">
+            <h1 className="challenge-title">
+              Nuzlol challenge
+              <br />
+              <em>Choisis ton starter</em>
+            </h1>
+          </header>
+
           <div className="challenge-intro">
             <aside className="challenge-rules">
               <span className="rules-index">01</span>
@@ -3530,7 +3993,22 @@ export default function App() {
                   </span>
                   <div>
                     <strong>Surexposition</strong>
-                    <p>Champion joué plus de 5 fois de suite : supprimé</p>
+                    <p>
+                      +{OVEREXPOSURE_GAIN}/game d'affilée (dès la 2e), −{OVEREXPOSURE_DECAY}/game
+                      avec un autre · au-delà de {MAX_OVEREXPOSURE} : supprimé
+                    </p>
+                  </div>
+                </div>
+                <div className="rule-line">
+                  <span>
+                    <Icon name="star" size={16} />
+                  </span>
+                  <div>
+                    <strong>Série de victoires</strong>
+                    <p>
+                      {STREAK_FOR_REWARD} victoires d'affilée : un champion aléatoire rejoint
+                      l'équipe
+                    </p>
                   </div>
                 </div>
                 <div className="rule-line">
@@ -3564,17 +4042,6 @@ export default function App() {
             </aside>
 
             <div className="draw-main">
-              <header className="hero-copy">
-                <h1 className="challenge-title">
-                  Nuzlol challenge
-                  <br />
-                  <em>Choisis ton starter</em>
-                </h1>
-                <p>
-                  Laisse le destin guider tes pas. Trois rôles distincts, puis choisis l'unique
-                  champion qui rejoindra ton inventaire.
-                </p>
-              </header>
 
               {catalogLoading && !team.length && (
                 <p className="inventory-notice">Chargement des champions...</p>
@@ -3635,9 +4102,16 @@ export default function App() {
           catalog={championCatalog}
           catalogLoading={catalogLoading}
           onAddToInventory={addWinnerToInventory}
+          team={run.started ? inventory : []}
+          teamFull={run.started && totalChampions >= MAX_INVENTORY_SIZE}
+          onRemoveFromTeam={removeChampion}
         />
       ) : page === "history" ? (
-        <MatchHistory key={historyVersion} catalog={championCatalog} />
+        <MatchHistory
+          key={historyVersion}
+          catalog={championCatalog}
+          onFillWheel={fillWheelFromHistory}
+        />
       ) : page === "ranking" ? (
         <RankingPage
           key={syncedAccount ? syncedAccount.riotId : "none"}
@@ -3701,17 +4175,34 @@ export default function App() {
               <span>Places occupées</span>
             </div>
             <div>
-              <strong>{new Set(inventory.map((item) => item.role)).size}/5</strong>
-              <span>Rôles représentés</span>
-            </div>
-            <div>
               <strong>{favorite ? favorite.name : "–"}</strong>
               <span>
                 Le plus joué
                 {favorite ? ` · ${favorite.games} partie${favorite.games > 1 ? "s" : ""}` : ""}
               </span>
             </div>
+            {run.started && (
+              <div>
+                <strong>
+                  {Math.min(runLog.current.winStreak ?? 0, STREAK_FOR_REWARD)}/{STREAK_FOR_REWARD}
+                </strong>
+                <span>Victoires d'affilée</span>
+              </div>
+            )}
           </div>
+
+          {run.started && runLog.current.streakReward && (
+            <div className="streak-reward">
+              <p>
+                <strong>Récompense disponible :</strong> {STREAK_FOR_REWARD} victoires d'affilée, tu
+                peux tirer un champion aléatoire pour ton équipe.
+              </p>
+              <button className="primary-button" onClick={() => setRewardOpen(true)}>
+                <Icon name="dice" />
+                Tirer mon champion
+              </button>
+            </div>
+          )}
 
           {inventory.length ? (
             <div className="inventory-grid">
@@ -3727,6 +4218,8 @@ export default function App() {
                       games: champion.games,
                       wins: champion.wins,
                       boredom: champion.boredom,
+                      overexposure: champion.overexposure,
+                      streak: champion.streak,
                       favorite: champion.id === favorite?.id,
                     }}
                   />
@@ -3756,6 +4249,13 @@ export default function App() {
       )}
 
       {fledAlert && <FledDialog fled={fledAlert} onClose={() => setFledAlert(null)} />}
+      {rewardOpen && !fledAlert && (
+        <StreakRewardDialog
+          teamFull={totalChampions >= MAX_INVENTORY_SIZE}
+          onDraw={drawStreakReward}
+          onClose={() => setRewardOpen(false)}
+        />
+      )}
 
       {showAdd && (
         <div className="modal-backdrop" onMouseDown={() => setShowAdd(false)}>
@@ -3787,26 +4287,12 @@ export default function App() {
                   </option>
                 ))}
             </select>
-            <label htmlFor="role-select">Rôle associé</label>
-            <select
-              id="role-select"
-              value={selectedManualRole}
-              onChange={(event) => setSelectedManualRole(event.target.value as Role)}
-            >
-              {roles.map((role) => (
-                <option value={role} key={role}>
-                  {roleLabels[role]}
-                </option>
-              ))}
-            </select>
             {selectedChampion && (
               <div className="selected-preview">
                 <img src={imageUrl(selectedChampion.id)} alt="" />
                 <div>
                   <strong>{selectedChampion.name}</strong>
-                  <span>
-                    {roleLabels[selectedManualRole]} · {selectedChampion.title}
-                  </span>
+                  <span>{selectedChampion.title}</span>
                 </div>
               </div>
             )}

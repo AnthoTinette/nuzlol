@@ -39,6 +39,13 @@
   }
 }
 
+/* Bouton non cliquable : curseur « interdit » partout (hors @layer pour primer sur les styles
+   de chaque bouton). */
+button:disabled,
+button:disabled:hover {
+  cursor: not-allowed;
+}
+
 main {
   min-height: 100vh;
 }
@@ -193,6 +200,30 @@ main {
   line-height: 1.55;
 }
 
+/* Récompense de série de victoires, en attente de tirage (onglet Inventaire). */
+.streak-reward {
+  margin: -12px 0 32px;
+  padding: 14px 18px;
+  border: 1px solid var(--ink);
+  border-left: 4px solid #f2c14e;
+  background: rgba(242, 193, 78, 0.12);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.streak-reward p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.streak-modal {
+  border-top: 4px solid #f2c14e;
+}
+
 .draw-page,
 .inventory-page,
 .wheel-page,
@@ -214,13 +245,27 @@ main {
   max-width: 850px;
 }
 
+/* En-tête de l'onglet Tirage : toute la largeur de la page, au-dessus des règles et des cartes. */
+.draw-hero {
+  max-width: none;
+  margin-bottom: clamp(20px, 3vh, 36px);
+}
+
+.draw-hero h1.challenge-title {
+  text-align: center;
+}
+
 .challenge-rules {
   border: 1px solid var(--ink);
   padding: 28px 25px;
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1fr);
   background: rgba(230, 224, 213, 0.42);
+}
+
+/* Sans le « 01 » vertical, qui créait une marge à gauche dans la case des règles. */
+.challenge-rules > .rules-index {
+  display: none;
 }
 
 .rules-index {
@@ -247,18 +292,35 @@ main {
   line-height: 1.55;
 }
 
+/* En-tête de la case centré ; les règles (pastille + texte) restent alignées à gauche. */
+.challenge-rules > div {
+  text-align: center;
+}
+
+.challenge-rules .eyebrow {
+  justify-content: center;
+}
+
 .rule-line {
   margin-top: 28px;
   padding-top: 18px;
   border-top: 1px solid var(--line);
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  justify-content: start;
   align-items: center;
-  gap: 12px;
+  column-gap: 9px;
+  text-align: left;
+}
+
+/* Le titre et la description deviennent des cases de la grille de la ligne. */
+.rule-line > div {
+  display: contents;
 }
 
 .rule-line > span {
-  width: 34px;
-  height: 34px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   display: grid;
   place-items: center;
@@ -267,10 +329,20 @@ main {
   background: var(--red);
 }
 
+.rule-line > span svg {
+  width: 13px;
+  height: 13px;
+}
+
 .rule-line strong,
 .rule-line p {
   display: block;
   margin: 0;
+}
+
+/* La description s'aligne sous le titre, à droite de la pastille. */
+.rule-line p {
+  grid-column: 2;
 }
 
 .rule-line strong {
@@ -402,7 +474,7 @@ main {
 }
 
 .champion-card.selectable.ignored {
-  cursor: default;
+  cursor: not-allowed;
   opacity: 0.42;
   filter: saturate(0.25);
 }
@@ -455,27 +527,11 @@ main {
     linear-gradient(0deg, rgba(10, 13, 12, 0.95), rgba(10, 13, 12, 0.06) 65%);
 }
 
-.role-tag {
-  position: absolute;
-  z-index: 2;
-  top: 22px;
-  left: 22px;
-  padding: 9px 12px;
-  background: rgba(19, 23, 22, 0.58);
-  backdrop-filter: blur(12px);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 10px;
-  letter-spacing: 0.16em;
-  font-weight: 700;
-}
-
-/* Champion starter de la run : étiquette dorée sous le rôle et liseré doré autour de la carte. */
+/* Champion starter de la run : étiquette dorée en haut et liseré doré autour de la carte. */
 .starter-tag {
   position: absolute;
   z-index: 2;
-  top: 60px;
+  top: 22px;
   left: 22px;
   padding: 6px 10px;
   background: #f2c14e;
@@ -498,29 +554,12 @@ main {
   pointer-events: none;
 }
 
-.role-tag span {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #e8b9a7;
-  box-shadow: 0 0 0 3px rgba(232, 185, 167, 0.17);
-}
-
 .card-copy {
   position: absolute;
   z-index: 2;
   bottom: 27px;
   left: 27px;
   right: 27px;
-}
-
-.card-copy p {
-  color: #dfb2a3;
-  margin: 0 0 7px;
-  text-transform: uppercase;
-  font-size: 10px;
-  letter-spacing: 0.16em;
-  font-weight: 700;
 }
 
 .card-copy h3 {
@@ -549,12 +588,15 @@ main {
   color: rgba(255, 255, 255, 0.5);
 }
 
+/* Bouton de tirage puis message en dessous, centrés horizontalement. */
 .draw-actions {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 28px;
+  gap: 10px;
   margin-top: 36px;
+  text-align: center;
 }
 
 .primary-button {
@@ -579,7 +621,6 @@ main {
 }
 
 .primary-button:disabled {
-  cursor: wait;
   opacity: 0.7;
   transform: none;
 }
@@ -1270,7 +1311,6 @@ main {
 }
 
 .wheel-remove:disabled {
-  cursor: wait;
   opacity: 0.5;
 }
 
@@ -1309,7 +1349,6 @@ main {
 }
 
 .wheel-link:disabled {
-  cursor: wait;
   opacity: 0.5;
 }
 
@@ -1410,6 +1449,113 @@ main {
 
 .wheel-spin {
   min-width: 260px;
+}
+
+/* Équipe complète : la roue est bloquée, on propose de libérer une place. */
+.wheel-team-full {
+  width: min(100%, 420px);
+  margin-top: -18px;
+  padding: 14px 16px;
+  border: 1px solid rgba(164, 60, 49, 0.35);
+  background: rgba(164, 60, 49, 0.08);
+  display: grid;
+  gap: 12px;
+}
+
+.wheel-team-full p {
+  margin: 0;
+  color: var(--red);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.wheel-team-full ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.wheel-team-full li {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.4);
+}
+
+.wheel-team-full img {
+  width: 38px;
+  height: 38px;
+  object-fit: cover;
+  object-position: 50% 20%;
+}
+
+.wheel-team-full li span {
+  display: grid;
+  min-width: 0;
+}
+
+.wheel-team-full li strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.wheel-team-full li em {
+  color: #6f716d;
+  font-size: 11px;
+  font-style: normal;
+}
+
+.wheel-team-full li button {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--ink);
+  background: transparent;
+  color: var(--ink);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: 160ms ease;
+}
+
+.wheel-team-full li button:hover {
+  border-color: var(--red);
+  background: var(--red);
+  color: #fff;
+}
+
+.wheel-substitute {
+  width: min(100%, 360px);
+  padding-top: 22px;
+  border-top: 1px solid var(--ink);
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.wheel-substitute-title {
+  margin: 0;
+  font-weight: 700;
+}
+
+.wheel-substitute .wheel-hint {
+  margin: 0;
+}
+
+.wheel-substitute .wheel-tools {
+  justify-content: center;
+  margin-top: 0;
+}
+
+.wheel-substitute > article {
+  width: 100%;
 }
 
 .wheel-text-result {
@@ -1841,6 +1987,35 @@ body.wheel-result-open #root {
   text-align: right;
 }
 
+/* Remplit la roue avec une victoire de l'historique. */
+.history-wheel-button {
+  margin-top: 6px;
+  margin-left: auto;
+  padding: 4px 8px;
+  border: 1px solid var(--ink);
+  background: transparent;
+  color: var(--ink);
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  transition: 160ms ease;
+}
+
+.history-wheel-button:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.history-wheel-button:disabled {
+  opacity: 0.4;
+}
+
 .history-row.win .history-result strong {
   color: #547e73;
 }
@@ -2097,10 +2272,6 @@ body.wheel-result-open #root {
     padding-top: clamp(6px, 1vh, 10px);
   }
 
-  .draw-page .rule-line > span {
-    width: 28px;
-    height: 28px;
-  }
 
   .draw-page .hero-copy h1 {
     margin: 12px 0 12px;
@@ -2117,26 +2288,31 @@ body.wheel-result-open #root {
     max-width: 640px;
   }
 
+  /* Règles centrées verticalement face à la zone de tirage (titre + cartes). */
   .draw-page .challenge-rules {
-    align-self: start;
+    align-self: center;
   }
 
   /* La zone cartes + bouton prend la hauteur restante ; les cartes (3:4) se réduisent si besoin. */
   .draw-stage {
     flex: 1;
     min-height: 0;
-    margin-top: clamp(14px, 2.4vh, 28px);
+    margin-top: 0; /* l'en-tête est maintenant au-dessus de toute la zone */
     container-type: size;
+    /* Cartes + bouton centrés verticalement dans la place disponible. */
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
   }
 
   .draw-page .cards-grid {
     --gap: clamp(12px, 2vw, 25px);
     gap: var(--gap);
     margin: 0 auto;
-    width: min(100%, calc(3 * 0.75 * (100cqh - 84px) + 2 * var(--gap)));
+    width: min(100%, calc(3 * 0.75 * (100cqh - 110px) + 2 * var(--gap)));
   }
 
-  .draw-page .role-tag {
+  .draw-page .starter-tag {
     top: 16px;
     left: 16px;
   }
@@ -2279,6 +2455,7 @@ body.wheel-result-open #root {
 }
 
 .boredom em {
+  min-width: 62px; /* aligne les jauges Ennui et Surexpo */
   margin-right: 4px;
   color: rgba(255, 255, 255, 0.6);
   font-size: 9px;
@@ -2299,6 +2476,14 @@ body.wheel-result-open #root {
 }
 
 .boredom.high i.on {
+  background: #ff6a55;
+}
+
+.overexposure i.on {
+  background: #f2cf7e;
+}
+
+.overexposure.high i.on {
   background: #ff6a55;
 }
 
@@ -2330,7 +2515,6 @@ body.wheel-result-open #root {
 }
 
 .secondary-button:disabled {
-  cursor: not-allowed;
   opacity: 0.5;
 }
 
@@ -2486,6 +2670,73 @@ body.wheel-result-open #root {
   margin-bottom: 20px;
 }
 
+/* Popup « Remplir la roue » (onglet Historique) : aperçu des entrées de la future roue. */
+.fill-wheel-modal {
+  border-top: 4px solid var(--red);
+}
+
+.fill-wheel-entries {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  max-height: 40vh;
+  overflow-y: auto;
+  text-align: left;
+}
+
+.fill-wheel-entries li {
+  padding: 6px 10px 6px 6px;
+  border: 1px solid var(--line);
+  background: #faf8f3;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.fill-wheel-entries img {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  object-position: 50% 20%;
+}
+
+.fill-wheel-dot {
+  width: 34px;
+  height: 34px;
+  background: rgba(22, 28, 27, 0.12);
+}
+
+.fill-wheel-entries strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.fill-wheel-entries em {
+  font-family: "Manrope", sans-serif;
+  font-size: 14px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.fill-wheel-entries li.miss {
+  border-color: rgba(229, 35, 27, 0.4);
+  background: rgba(229, 35, 27, 0.06);
+}
+
+.fill-wheel-entries li.miss strong,
+.fill-wheel-entries li.miss em {
+  color: #e5231b;
+}
+
+.fill-wheel-entries li.miss .fill-wheel-dot {
+  background: #e5231b;
+}
+
 .fled-list {
   margin: 0 0 28px;
   padding: 0;
@@ -2594,29 +2845,31 @@ body.wheel-result-open #root {
   padding: 0;
   list-style: none;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: 12px;
+  /* Tous les records sur une seule ligne, quel que soit leur nombre. */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 10px;
 }
 
 .hof-grid li {
   position: relative;
-  min-height: 96px;
-  padding: 16px 18px;
+  min-height: 84px;
+  padding: 14px;
   border: 1px solid var(--ink);
   background: rgba(230, 224, 213, 0.42);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  gap: 14px;
+  gap: 10px;
 }
 
 .hof-grid li.with-champion {
-  grid-template-columns: 62px minmax(0, 1fr);
+  grid-template-columns: 46px minmax(0, 1fr);
 }
 
 .hof-grid img {
-  width: 62px;
-  height: 62px;
+  width: 46px;
+  height: 46px;
   object-fit: cover;
   object-position: 50% 20%;
   border: 2px solid #f2c14e;
@@ -2641,8 +2894,16 @@ body.wheel-result-open #root {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: "Manrope", sans-serif;
-  font-size: 22px;
+  font-size: 18px;
   letter-spacing: -0.04em;
+}
+
+/* Écran étroit : une ligne serait illisible, les records repassent sur plusieurs lignes. */
+@media (max-width: 900px) {
+  .hof-grid {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  }
 }
 
 .hof-grid em {
@@ -2695,7 +2956,6 @@ body.wheel-result-open #root {
 }
 
 .sync-button:disabled {
-  cursor: progress;
   opacity: 0.7;
 }
 
@@ -3012,7 +3272,7 @@ body.wheel-result-open #root {
 
 .champion-card.selectable.locked,
 .champion-card.selectable.locked:hover {
-  cursor: default;
+  cursor: not-allowed;
   transform: none;
 }
 
