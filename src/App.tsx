@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { Account } from "./AuthGate";
+import { cloudStorage, getSaveStatus, onSaveStatus, type SaveStatus } from "./storage";
 import { createPortal } from "react-dom";
+import DevTools from "./DevTools";
 
 type Champion = {
   id: string;
@@ -380,7 +383,7 @@ const WHEEL_SPINS_KEY = "rift-vault-wheel-spins";
 type WheelSpins = { matchId: string; allowed: number; used: number };
 function loadWheelSpins(): WheelSpins | null {
   try {
-    const raw = JSON.parse(localStorage.getItem(WHEEL_SPINS_KEY) ?? "null");
+    const raw = JSON.parse(cloudStorage.getItem(WHEEL_SPINS_KEY) ?? "null");
     if (raw && typeof raw.allowed === "number" && typeof raw.used === "number") {
       return { matchId: String(raw.matchId ?? ""), allowed: raw.allowed, used: raw.used };
     }
@@ -391,7 +394,7 @@ function loadWheelSpins(): WheelSpins | null {
 }
 function saveWheelSpins(spins: WheelSpins) {
   try {
-    localStorage.setItem(WHEEL_SPINS_KEY, JSON.stringify(spins));
+    cloudStorage.setItem(WHEEL_SPINS_KEY, JSON.stringify(spins));
   } catch {
     // ignoré
   }
@@ -403,7 +406,7 @@ const WHEEL_SUBSTITUTE_KEY = "rift-vault-wheel-substitute";
 type WheelSubstitute = { championId: string; drawnAt: number };
 function loadSubstitute(): WheelSubstitute | null {
   try {
-    const raw = JSON.parse(localStorage.getItem(WHEEL_SUBSTITUTE_KEY) ?? "null");
+    const raw = JSON.parse(cloudStorage.getItem(WHEEL_SUBSTITUTE_KEY) ?? "null");
     if (raw && typeof raw.championId === "string" && typeof raw.drawnAt === "number") {
       return { championId: raw.championId, drawnAt: raw.drawnAt };
     }
@@ -418,7 +421,7 @@ function loadSubstitute(): WheelSubstitute | null {
 const SUBSTITUTE_MATCHES_KEY = "rift-vault-substitute-matches";
 function loadSubstituteMatches(): string[] {
   try {
-    const saved = JSON.parse(localStorage.getItem(SUBSTITUTE_MATCHES_KEY) ?? "[]");
+    const saved = JSON.parse(cloudStorage.getItem(SUBSTITUTE_MATCHES_KEY) ?? "[]");
     return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : [];
   } catch {
     return [];
@@ -427,15 +430,15 @@ function loadSubstituteMatches(): string[] {
 function addSubstituteMatch(matchId: string) {
   try {
     const ids = [matchId, ...loadSubstituteMatches().filter((id) => id !== matchId)];
-    localStorage.setItem(SUBSTITUTE_MATCHES_KEY, JSON.stringify(ids.slice(0, 50)));
+    cloudStorage.setItem(SUBSTITUTE_MATCHES_KEY, JSON.stringify(ids.slice(0, 50)));
   } catch {
     // ignoré
   }
 }
 function saveSubstitute(substitute: WheelSubstitute | null) {
   try {
-    if (substitute) localStorage.setItem(WHEEL_SUBSTITUTE_KEY, JSON.stringify(substitute));
-    else localStorage.removeItem(WHEEL_SUBSTITUTE_KEY);
+    if (substitute) cloudStorage.setItem(WHEEL_SUBSTITUTE_KEY, JSON.stringify(substitute));
+    else cloudStorage.removeItem(WHEEL_SUBSTITUTE_KEY);
   } catch {
     // ignoré
   }
@@ -536,7 +539,7 @@ const WHEEL_MANUAL_KEY = "rift-vault-wheel-manual";
 
 function loadWheelEntries(): WheelEntry[] {
   try {
-    const saved = localStorage.getItem(WHEEL_STORAGE_KEY);
+    const saved = cloudStorage.getItem(WHEEL_STORAGE_KEY);
     if (!saved) return [];
     const parsed = JSON.parse(saved) as (Partial<Champion> & {
       weight?: number;
@@ -806,7 +809,7 @@ function ChampionWheel({
   const pendingWinner = useRef<WheelWinner | null>(null);
   const [spins, setSpins] = useState<WheelSpins | null>(loadWheelSpins);
   const spinsLeft = spins ? Math.max(spins.allowed - spins.used, 0) : Infinity;
-  const [manual, setManual] = useState(() => localStorage.getItem(WHEEL_MANUAL_KEY) === "1");
+  const [manual, setManual] = useState(() => cloudStorage.getItem(WHEEL_MANUAL_KEY) === "1");
   const [substitute, setSubstitute] = useState<WheelSubstitute | null>(loadSubstitute);
   const substituteChampion = substitute
     ? catalog.find((champion) => champion.id === substitute.championId)
@@ -816,11 +819,11 @@ function ChampionWheel({
   const [resultKey, setResultKey] = useState(0);
 
   useEffect(() => {
-    localStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
+    cloudStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
   }, [entries]);
 
   useEffect(() => {
-    localStorage.setItem(WHEEL_MANUAL_KEY, manual ? "1" : "0");
+    cloudStorage.setItem(WHEEL_MANUAL_KEY, manual ? "1" : "0");
   }, [manual]);
 
   useEffect(() => {
@@ -1556,7 +1559,15 @@ type HistoryResult = {
   // Avant filtrage des files : sert à savoir si l'historique de 20 parties a pu être dépassé.
   fetchedCount?: number;
   oldestAt?: number;
+  // Fin de la plus récente partie récupérée, toutes files confondues : la synchro suivante ne
+  // demande à Riot que les parties commencées après. Absent des historiques plus anciens.
+  newestAt?: number;
+  // Identifiant Riot du compte, renvoyé par le Worker : évite de le redemander à chaque synchro.
+  puuid?: string;
 };
+
+// Parties gardées dans l'historique enregistré (nouvelles parties ajoutées aux anciennes).
+const HISTORY_LIMIT = 20;
 
 function onlyCounted(result: HistoryResult): HistoryResult {
   return { ...result, matches: result.matches.filter(isCounted) };
@@ -1583,7 +1594,7 @@ class HistoryError extends Error {
 function loadStoredHistory(): StoredHistory {
   const empty = { riotId: "", region: "euw1", fetchedAt: null, result: null };
   try {
-    const saved = localStorage.getItem(HISTORY_STORAGE_KEY);
+    const saved = cloudStorage.getItem(HISTORY_STORAGE_KEY);
     if (!saved) return empty;
     const parsed = { ...empty, ...JSON.parse(saved) };
     // Un historique enregistré avant le filtre peut encore contenir des ARAM.
@@ -1605,7 +1616,7 @@ type WheelNotice = { title: string; lines: string[] };
 // Parties déjà vues, pour ne réagir qu'aux nouvelles. Null tant que rien n'a jamais été enregistré.
 function loadSeenMatches(): string[] | null {
   try {
-    const saved = JSON.parse(localStorage.getItem(WHEEL_SEEN_KEY) ?? "null");
+    const saved = JSON.parse(cloudStorage.getItem(WHEEL_SEEN_KEY) ?? "null");
     return Array.isArray(saved) ? saved.filter((id) => typeof id === "string") : null;
   } catch {
     return null;
@@ -1623,7 +1634,7 @@ function updateWheelFromMatches(
   const seen = loadSeenMatches();
   try {
     const ids = [...new Set([...matches.map((match) => match.id), ...(seen ?? [])])];
-    localStorage.setItem(WHEEL_SEEN_KEY, JSON.stringify(ids.slice(0, 100)));
+    cloudStorage.setItem(WHEEL_SEEN_KEY, JSON.stringify(ids.slice(0, 100)));
   } catch {
     // Stockage indisponible : on ne peut pas retenir les parties vues.
   }
@@ -1682,7 +1693,7 @@ function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNoti
 
   const entries = buildWheelEntries(match, catalog);
   try {
-    localStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
+    cloudStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
   } catch {
     return null;
   }
@@ -1878,6 +1889,8 @@ const playerKey = (region: string, gameName: string, tagLine: string) =>
   `${region}:${gameName.trim().toLowerCase()}#${tagLine.trim().toLowerCase()}`;
 
 async function postScore(payload: ScorePayload): Promise<"ok" | "off" | "error"> {
+  // En dev, les données sont fictives : rien n'est envoyé au classement public.
+  if (import.meta.env.DEV) return "off";
   try {
     const response = await fetch(new URL("score", RIOT_PROXY_URL), {
       method: "POST",
@@ -2032,17 +2045,30 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
   );
 }
 
+// Synchro incrémentale : si l'historique enregistré est celui du même compte, on ne demande que
+// les parties jouées depuis, puis on les ajoute aux anciennes. Ça économise le quota Riot.
 async function fetchHistory(
   riotId: string,
   region: string,
   signal: AbortSignal,
+  stored: StoredHistory | null = null,
 ): Promise<HistoryResult> {
   if (!RIOT_PROXY_URL) throw new HistoryError("not_configured");
+
+  const sameAccount =
+    stored?.result &&
+    stored.riotId.trim().toLowerCase() === riotId.trim().toLowerCase() &&
+    stored.region === region;
+  const previous = sameAccount ? stored.result : null;
+  const incremental = Boolean(previous?.newestAt);
+  const query = new URLSearchParams({ riotId, region, count: "20" });
+  if (previous?.newestAt) query.set("since", String(previous.newestAt));
+  if (previous?.puuid) query.set("puuid", previous.puuid);
 
   let response: Response;
   try {
     response = await fetch(
-      `${RIOT_PROXY_URL}?riotId=${encodeURIComponent(riotId)}&region=${region}&count=20`,
+      `${RIOT_PROXY_URL}?${query}`,
       {
         signal,
         headers: RIOT_PROXY_KEY
@@ -2060,12 +2086,27 @@ async function fetchHistory(
     throw new HistoryError(body.error ?? "upstream_error", body.retryAfter);
   }
   const data: HistoryResult = await response.json();
+  const fresh = onlyCounted(data).matches;
+  // Un ancien Worker ignore `since` et renvoie tout : les doublons sont retirés ici.
+  const freshIds = new Set(fresh.map((match) => match.id));
+  const matches =
+    incremental && previous
+      ? [...fresh, ...previous.matches.filter((match) => !freshIds.has(match.id))]
+          .sort((first, second) => second.playedAt - first.playedAt)
+          .slice(0, HISTORY_LIMIT)
+      : fresh;
+  const playedAt = data.matches.map((match) => match.playedAt);
+  const newest = Math.max(previous?.newestAt ?? 0, ...playedAt);
   return {
-    ...onlyCounted(data),
+    gameName: data.gameName,
+    tagLine: data.tagLine,
+    puuid: data.puuid ?? previous?.puuid,
+    matches,
+    // Ce que Riot vient de renvoyer : sert à détecter un trou (20 parties ou plus depuis la
+    // dernière synchro), comme avant.
     fetchedCount: data.matches.length,
-    oldestAt: data.matches.length
-      ? Math.min(...data.matches.map((match) => match.playedAt))
-      : undefined,
+    oldestAt: playedAt.length ? Math.min(...playedAt) : undefined,
+    newestAt: newest > 0 ? newest : undefined,
   };
 }
 
@@ -2457,7 +2498,7 @@ const STREAK_FOR_REWARD = 3;
 function loadRunLog(): RunLog {
   const empty = { current: emptyCurrentRun(), history: [] };
   try {
-    const saved = localStorage.getItem(RUN_LOG_STORAGE_KEY);
+    const saved = cloudStorage.getItem(RUN_LOG_STORAGE_KEY);
     if (!saved) return empty;
     const parsed = JSON.parse(saved);
     return {
@@ -2884,7 +2925,7 @@ type RunState = { number: number; started: boolean };
 // `number` est le numéro de la run en cours, ou de la prochaine à lancer tant que `started` est faux.
 function loadRun(): RunState {
   try {
-    const saved = localStorage.getItem(RUN_STORAGE_KEY);
+    const saved = cloudStorage.getItem(RUN_STORAGE_KEY);
     if (saved) {
       const parsed = JSON.parse(saved);
       if (Number.isInteger(parsed.number) && parsed.number >= 1) {
@@ -2892,7 +2933,7 @@ function loadRun(): RunState {
       }
     }
     // Première visite avec cette fonctionnalité : une équipe déjà constituée vaut une run en cours.
-    const inventory = JSON.parse(localStorage.getItem("rift-vault-inventory") ?? "[]");
+    const inventory = JSON.parse(cloudStorage.getItem("rift-vault-inventory") ?? "[]");
     return { number: 1, started: Array.isArray(inventory) && inventory.length > 0 };
   } catch {
     return { number: 1, started: false };
@@ -2903,7 +2944,7 @@ const LAST_SYNC_KEY = "rift-vault-last-sync";
 
 function loadLastSync(): number | null {
   try {
-    const saved = Number(localStorage.getItem(LAST_SYNC_KEY));
+    const saved = Number(cloudStorage.getItem(LAST_SYNC_KEY));
     return Number.isFinite(saved) && saved > 0 ? saved : null;
   } catch {
     return null;
@@ -3328,10 +3369,13 @@ function SyncReportBanner({
   );
 }
 
-export default function App() {
+export default function App({ account }: { account: Account }) {
   const [page, setPage] = useState<"draw" | "inventory" | "wheel" | "history" | "runs" | "ranking">(
     "draw",
   );
+  // État de la sauvegarde dans Supabase, affiché à côté du compte Discord.
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>(getSaveStatus);
+  useEffect(() => onSaveStatus(setSaveStatus), []);
   const [team, setTeam] = useState<Champion[]>([]);
   const [isDrawing, setIsDrawing] = useState(false);
   const [chosenId, setChosenId] = useState<string | null>(null);
@@ -3344,7 +3388,7 @@ export default function App() {
   const [reloadKey, setReloadKey] = useState(0);
   const [inventory, setInventory] = useState<InventoryChampion[]>(() => {
     try {
-      const saved = localStorage.getItem("rift-vault-inventory");
+      const saved = cloudStorage.getItem("rift-vault-inventory");
       return saved ? limitInventory(JSON.parse(saved)) : [];
     } catch {
       return [];
@@ -3433,7 +3477,7 @@ export default function App() {
   // Le compte saisi est conservé, avec les dernières parties déjà récupérées.
   useEffect(() => {
     try {
-      localStorage.setItem(
+      cloudStorage.setItem(
         HISTORY_STORAGE_KEY,
         JSON.stringify({ ...loadStoredHistory(), riotId, region }),
       );
@@ -3443,15 +3487,15 @@ export default function App() {
   }, [riotId, region]);
 
   useEffect(() => {
-    localStorage.setItem("rift-vault-inventory", JSON.stringify(inventory));
+    cloudStorage.setItem("rift-vault-inventory", JSON.stringify(inventory));
   }, [inventory]);
 
   useEffect(() => {
-    localStorage.setItem(RUN_STORAGE_KEY, JSON.stringify(run));
+    cloudStorage.setItem(RUN_STORAGE_KEY, JSON.stringify(run));
   }, [run]);
 
   useEffect(() => {
-    localStorage.setItem(RUN_LOG_STORAGE_KEY, JSON.stringify(runLog));
+    cloudStorage.setItem(RUN_LOG_STORAGE_KEY, JSON.stringify(runLog));
   }, [runLog]);
 
   useEffect(() => {
@@ -3699,11 +3743,11 @@ export default function App() {
     setSyncReport(null);
 
     try {
-      const data = await fetchHistory(account, region, controller.signal);
+      const data = await fetchHistory(account, region, controller.signal, loadStoredHistory());
       const now = Date.now();
       try {
         // L'onglet Historique affiche ainsi les mêmes parties que celles qui viennent d'être comptées.
-        localStorage.setItem(
+        cloudStorage.setItem(
           HISTORY_STORAGE_KEY,
           JSON.stringify({
             riotId: account,
@@ -3712,7 +3756,7 @@ export default function App() {
             result: data,
           }),
         );
-        localStorage.setItem(LAST_SYNC_KEY, String(now));
+        cloudStorage.setItem(LAST_SYNC_KEY, String(now));
       } catch {
         // Stockage indisponible : la synchronisation reste valable pour la session.
       }
@@ -3904,6 +3948,29 @@ export default function App() {
             <Icon name="archive" size={18} />
             <span className="nav-label">Inventaire</span>
             {totalChampions > 0 && <b>{totalChampions}</b>}
+          </button>
+          <button
+            className={`account-chip save-${saveStatus}`}
+            onClick={() => {
+              if (window.confirm(`Connecté en tant que ${account.name}. Se déconnecter ?`)) {
+                void account.signOut();
+              }
+            }}
+            title={`${account.name} · ${
+              saveStatus === "error"
+                ? "sauvegarde en échec, nouvel essai automatique"
+                : saveStatus === "saving"
+                  ? "sauvegarde en cours"
+                  : "données sauvegardées"
+            } · cliquer pour se déconnecter`}
+          >
+            {account.avatarUrl ? (
+              <img src={account.avatarUrl} alt="" referrerPolicy="no-referrer" />
+            ) : (
+              <span className="account-initial">{account.name.slice(0, 1).toUpperCase()}</span>
+            )}
+            <span className="save-dot" aria-hidden="true" />
+            <span className="nav-label">{account.name}</span>
           </button>
         </div>
       </nav>
@@ -4307,6 +4374,7 @@ export default function App() {
           </div>
         </div>
       )}
+      {import.meta.env.DEV && <DevTools catalog={championCatalog} />}
     </main>
   );
 }

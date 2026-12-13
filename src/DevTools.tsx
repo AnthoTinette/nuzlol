@@ -1,0 +1,239 @@
+import { useState } from "react";
+import { cloudStorage, flush, getSaveStatus, storedKeys, TABLE } from "./storage";
+
+// Outils de développement, affichés seulement avec `npm run dev` (import.meta.env.DEV).
+// Ils écrivent dans la table de dev (voir TABLE dans storage.ts), jamais dans les vraies données.
+
+type Champion = { id: string; name: string; title: string; color: string };
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+// Mêmes règles que dans App.tsx : points rapportés par les niveaux d'un champion.
+const levelUpPoints = (level: number) => (level < 2 ? 0 : Math.max(2, 8 - level));
+const championValue = (level: number) => {
+  let total = 0;
+  for (let step = 2; step <= level; step += 1) total += levelUpPoints(step);
+  return total;
+};
+
+function shuffle<T>(items: T[]) {
+  const copy = [...items];
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const other = Math.floor(Math.random() * (index + 1));
+    [copy[index], copy[other]] = [copy[other], copy[index]];
+  }
+  return copy;
+}
+
+const plain = ({ id, name, title, color }: Champion): Champion => ({ id, name, title, color });
+
+function lost(
+  champion: Champion,
+  lostAt: number,
+  level: number,
+  games: number,
+  reason: "removed" | "fled" | "defeat" | "overexposed",
+) {
+  const value = championValue(level);
+  return {
+    ...plain(champion),
+    quantity: 1,
+    lostAt,
+    level,
+    games,
+    wins: level - 1,
+    reason,
+    penalty: reason === "defeat" ? value : Math.round(value / 2),
+  };
+}
+
+// Jeu de données fictif : une run en cours (n° 3) avec une équipe variée, deux runs terminées,
+// un historique de parties et une roue prête à lancer.
+function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
+  const picked = shuffle(catalog).slice(0, 14);
+  const [a, b, c, d, lostA, lostB, oldA, oldB, oldC, oldD, wheelX, wheelY, wheelZ, other] = picked;
+  const syncedAt = now - HOUR;
+  const runStart = now - 3 * DAY;
+
+  const inventory = [
+    // Niveau 4, surexposé : la prochaine partie d'affilée le fait supprimer.
+    { ...plain(a), quantity: 2, wins: 3, games: 5, boredom: 0, streak: 3, overexposure: 4 },
+    { ...plain(b), quantity: 1, wins: 1, games: 3, boredom: 2, streak: 0, overexposure: 0 },
+    // Presque à bout d'ennui : il fuit s'il n'est pas joué à la prochaine partie.
+    { ...plain(c), quantity: 1, wins: 0, games: 1, boredom: 5, streak: 0, overexposure: 0 },
+    { ...plain(d), quantity: 1, wins: 0, games: 0, boredom: 0, streak: 0, overexposure: 0 },
+  ].map((champion) => ({ ...champion, addedAt: runStart, syncedAt }));
+
+  const runLog = {
+    current: {
+      startedAt: runStart,
+      starter: plain(a),
+      lost: [lost(lostA, now - 2 * DAY, 3, 6, "defeat"), lost(lostB, now - DAY, 2, 3, "fled")],
+      points: 58,
+      games: 14,
+      winStreak: 2, // une victoire de plus déclenche le tirage de récompense
+      streakReward: false,
+    },
+    history: [
+      {
+        number: 2,
+        startedAt: now - 12 * DAY,
+        endedAt: now - 4 * DAY,
+        starter: plain(oldC),
+        lost: [
+          lost(oldC, now - 9 * DAY, 4, 9, "overexposed"),
+          lost(oldD, now - 4 * DAY, 3, 7, "defeat"),
+        ],
+        points: 71,
+        games: 19,
+      },
+      {
+        number: 1,
+        startedAt: now - 20 * DAY,
+        endedAt: now - 15 * DAY,
+        starter: plain(oldA),
+        lost: [
+          lost(oldA, now - 17 * DAY, 2, 4, "fled"),
+          lost(oldB, now - 15 * DAY, 3, 8, "defeat"),
+        ],
+        points: 34,
+        games: 12,
+      },
+    ],
+  };
+
+  // Parties de la plus récente à la plus ancienne, toutes avant la dernière synchro.
+  const plays: { champion: Champion; win: boolean; kda: [number, number, number] }[] = [
+    { champion: a, win: true, kda: [4, 2, 4] },
+    { champion: a, win: true, kda: [7, 3, 9] },
+    { champion: b, win: false, kda: [2, 6, 5] },
+    { champion: a, win: true, kda: [9, 1, 6] },
+    { champion: lostB, win: false, kda: [1, 7, 3] },
+    { champion: b, win: true, kda: [5, 4, 12] },
+    { champion: c, win: false, kda: [3, 5, 2] },
+    { champion: other, win: true, kda: [6, 2, 8] },
+  ];
+  const matches = plays.map(({ champion, win, kda: [kills, deaths, assists] }, index) => ({
+    id: `DEV_${index + 1}`,
+    championName: champion.id,
+    kills,
+    deaths,
+    assists,
+    win,
+    remake: false,
+    cs: 140 + index * 17,
+    durationSec: 1500 + index * 97,
+    queueId: 420,
+    gameMode: "CLASSIC",
+    position: "MIDDLE",
+    playedAt: syncedAt - (index + 1) * 3 * HOUR,
+    // La dernière victoire a rempli la roue : 2 kills sur X, 1 sur Y et Z, 4 assists.
+    victims:
+      index === 0
+        ? [
+            { champion: wheelX.id, count: 2, assists: 2 },
+            { champion: wheelY.id, count: 1, assists: 1 },
+            { champion: wheelZ.id, count: 1, assists: 1 },
+          ]
+        : undefined,
+    rating: {
+      score: win ? 78 - index * 3 : 41 + index,
+      scale: 100,
+      rank: win ? 1 + (index % 3) : 6 + (index % 4),
+      teamRank: win ? 1 + (index % 2) : 3 + (index % 3),
+      badge: index === 0 ? "MVP" : undefined,
+    },
+  }));
+
+  return {
+    "rift-vault-inventory": inventory,
+    "rift-vault-run": { number: 3, started: true },
+    "rift-vault-run-log": runLog,
+    "rift-vault-history": {
+      riotId: "Testeur#DEV",
+      region: "euw1",
+      fetchedAt: syncedAt,
+      result: { gameName: "Testeur", tagLine: "DEV", matches, fetchedCount: matches.length },
+    },
+    "rift-vault-last-sync": syncedAt,
+    "rift-vault-wheel-seen": matches.map((match) => match.id),
+    // 5 % par kill + 4 assists × 3 % partagés entre les 3 champions tués, le reste en « raté ».
+    "rift-vault-wheel": [
+      { id: wheelX.id, name: wheelX.name, weight: 14, champion: plain(wheelX) },
+      { id: wheelY.id, name: wheelY.name, weight: 9, champion: plain(wheelY) },
+      { id: wheelZ.id, name: wheelZ.name, weight: 9, champion: plain(wheelZ) },
+      { id: "text:miss", name: "Dans le cul", weight: 68 },
+    ],
+    "rift-vault-wheel-manual": "0",
+    // MVP de la dernière victoire : 2 lancers.
+    "rift-vault-wheel-spins": { matchId: "DEV_1", allowed: 2, used: 0 },
+  };
+}
+
+function clearAll() {
+  for (const key of storedKeys()) cloudStorage.removeItem(key);
+}
+
+// Envoie tout à Supabase puis recharge la page : l'application relit alors les nouvelles données.
+async function saveAndReload() {
+  await flush();
+  if (getSaveStatus() === "error") {
+    window.alert("La sauvegarde dans Supabase a échoué (voir la console). Rien n'a été rechargé.");
+    return;
+  }
+  window.location.reload();
+}
+
+export default function DevTools({ catalog }: { catalog: Champion[] }) {
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState(false);
+  // Garde-fou : jamais sur les vraies données, même si VITE_DATA_TABLE force user_data.
+  if (TABLE === "user_data") return null;
+
+  async function run(action: () => void) {
+    setBusy(true);
+    try {
+      action();
+      await saveAndReload();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="dev-tools">
+      <button className="dev-tools-toggle" onClick={() => setOpen((value) => !value)}>
+        DEV · {TABLE}
+      </button>
+      {open && (
+        <div className="dev-tools-panel">
+          <button
+            disabled={busy || catalog.length < 14}
+            title={catalog.length < 14 ? "Catalogue des champions en cours de chargement" : ""}
+            onClick={() => {
+              if (!window.confirm(`Remplacer toutes les données de ${TABLE} par des données de test ?`))
+                return;
+              void run(() => {
+                clearAll();
+                for (const [key, value] of Object.entries(buildSeed(catalog, Date.now()))) {
+                  cloudStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
+                }
+              });
+            }}
+          >
+            Charger des données de test
+          </button>
+          <button
+            disabled={busy}
+            onClick={() => {
+              if (!window.confirm(`Effacer toutes les données de ${TABLE} ?`)) return;
+              void run(clearAll);
+            }}
+          >
+            Tout réinitialiser
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

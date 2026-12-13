@@ -4,6 +4,10 @@
 // Variable facultative : ALLOWED_ORIGIN (adresses de ton site, séparées par des virgules)
 //
 // Appel : GET ?riotId=Pseudo%23TAG&region=euw1&count=20
+//   Facultatifs, pour économiser le quota Riot :
+//   &since=<timestamp ms>  -> seulement les parties commencées après (synchro incrémentale)
+//   &puuid=<puuid>         -> PUUID déjà connu du compte : évite la requête Account-V1
+//   La réponse contient le puuid, que le site garde pour les synchros suivantes.
 //
 // Classement des joueurs (facultatif) :
 //   Liaison KV requise  : SCORES      (Workers & Pages > ton Worker > Liaisons > KV namespace)
@@ -29,8 +33,13 @@ const ROUTING = {
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 200;
 
+// Files prises en compte par le site (mêmes valeurs que COUNTED_QUEUES dans App.tsx).
+const COUNTED_QUEUES = new Set([400, 420, 430, 440, 490]);
+
 // Limites d'une clé personnelle : 20 requêtes / seconde et 100 / 2 minutes.
-// Chaque partie coûte 2 requêtes (détail + timeline) : un lot de 5 parties en fait 10, suivi d'une pause.
+// Chaque partie coûte 1 requête (détail), plus 1 pour la timeline si c'est une victoire comptée :
+// la timeline ne sert qu'à remplir la roue après une victoire. Un lot de 5 parties en fait au plus 10,
+// suivi d'une pause.
 const MATCH_BATCH_SIZE = 5;
 const BATCH_PAUSE_MS = 700;
 // En cas de 429, on attend et on réessaie seulement si Riot demande une courte pause.
@@ -447,22 +456,45 @@ export default {
     const gameName = riotId.slice(0, hash).trim();
     const tagLine = riotId.slice(hash + 1).trim();
 
-    const cacheKey = `${region}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}:${count}`;
+    // Synchro incrémentale : l'API Riot attend des secondes.
+    const sinceMs = Number(params.get("since"));
+    const startTime =
+      Number.isFinite(sinceMs) && sinceMs > 0 ? Math.floor(sinceMs / 1000) : null;
+    const knownPuuid = params.get("puuid") ?? "";
+    if (knownPuuid && !/^[\w-]{20,100}$/.test(knownPuuid)) return json({ error: "bad_request" }, 400);
+
+    const cacheKey = `${region}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}:${count}:${startTime ?? ""}:${knownPuuid}`;
     const hit = getCached(cacheKey);
     if (hit) return json(hit);
 
     try {
+      // PUUID fourni par le site : pas besoin de le redemander à Riot.
       // Account-V1 n'existe que sur americas / asia / europe : les serveurs « sea » passent par asia.
       const accountHost = routing === "sea" ? "asia" : routing;
-      const account = await riot(
-        `https://${accountHost}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`,
-        env.RIOT_API_KEY,
-      );
+      const lookupAccount = () =>
+        riot(
+          `https://${accountHost}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`,
+          env.RIOT_API_KEY,
+        );
+      const listIds = (puuid) =>
+        riot(
+          `https://${routing}.api.riotgames.com/lol/match/v5/matches/by-puuid/${puuid}/ids?start=0&count=${count}${
+            startTime ? `&startTime=${startTime}` : ""
+          }`,
+          env.RIOT_API_KEY,
+        );
 
-      const ids = await riot(
-        `https://${routing}.api.riotgames.com/lol/match/v5/matches/by-puuid/${account.puuid}/ids?start=0&count=${count}`,
-        env.RIOT_API_KEY,
-      );
+      let account = knownPuuid ? { puuid: knownPuuid, gameName, tagLine } : await lookupAccount();
+      let ids;
+      try {
+        ids = await listIds(account.puuid);
+      } catch (error) {
+        // Un PUUID est chiffré avec la clé API : après un changement de clé, l'ancien est refusé
+        // (400). On le redemande alors à Riot.
+        if (!(knownPuuid && error instanceof RiotError && error.status === 400)) throw error;
+        account = await lookupAccount();
+        ids = await listIds(account.puuid);
+      }
 
       // Lots de 5 requêtes avec une pause, pour respecter la limite de 20 requêtes par seconde.
       // Les parties déjà connues viennent du cache et ne coûtent aucune requête.
@@ -482,16 +514,23 @@ export default {
               throw error;
             });
             if (!match) return null;
-            // La timeline donne qui a tué qui. Si elle est introuvable, la partie reste affichée sans.
+            // La timeline donne qui a tué qui, ce qui ne sert qu'à remplir la roue après une
+            // victoire comptée : on ne la demande que dans ce cas. Si elle est introuvable, la
+            // partie reste affichée sans.
+            const me = match.info?.participants?.find((participant) => participant.puuid === account.puuid);
+            const needsTimeline =
+              me?.win && !me.gameEndedInEarlySurrender && COUNTED_QUEUES.has(match.info.queueId);
             let timeline = null;
-            riotCalls += 1;
-            try {
-              timeline = await riot(
-                `https://${routing}.api.riotgames.com/lol/match/v5/matches/${id}/timeline`,
-                env.RIOT_API_KEY,
-              );
-            } catch (error) {
-              if (!(error instanceof RiotError && error.status === 404)) throw error;
+            if (needsTimeline) {
+              riotCalls += 1;
+              try {
+                timeline = await riot(
+                  `https://${routing}.api.riotgames.com/lol/match/v5/matches/${id}/timeline`,
+                  env.RIOT_API_KEY,
+                );
+              } catch (error) {
+                if (!(error instanceof RiotError && error.status === 404)) throw error;
+              }
             }
             const summary = summarize(match, account.puuid, timeline);
             if (summary) setMatchCached(id, account.puuid, summary);
@@ -502,7 +541,12 @@ export default {
         if (riotCalls > 0 && index + MATCH_BATCH_SIZE < ids.length) await sleep(BATCH_PAUSE_MS);
       }
 
-      const result = { gameName: account.gameName, tagLine: account.tagLine, matches };
+      const result = {
+        gameName: account.gameName,
+        tagLine: account.tagLine,
+        puuid: account.puuid,
+        matches,
+      };
       setCached(cacheKey, result);
       return json(result);
     } catch (error) {
