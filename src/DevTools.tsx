@@ -65,6 +65,26 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
     syncedAt,
   }));
 
+  // Score partie par partie (graphique du dashboard) : 14 parties, 236 points à l'arrivée.
+  const deltas = [15, 16, -10, 20, 24, -35, 18, 22, 30, -10, 26, 34, 40, 46];
+  const players = [a, lostA, a, b, a, lostA, c, a, b, a, lostB, a, b, a];
+  let score = 0;
+  const curve = deltas.map((delta, index) => {
+    score = Math.max(0, score + delta);
+    return {
+      at: runStart + (index + 1) * ((3 * DAY - 2 * HOUR) / deltas.length),
+      points: score,
+      delta,
+      champion: players[index].name,
+      result: delta > 0 ? "win" : "loss",
+    };
+  });
+  // Paliers de 100 points : la partie qui les a franchis.
+  const milestones = [100, 200].map((points) => ({
+    points,
+    at: curve.find((point) => point.points >= points)?.at ?? now,
+  }));
+
   const runLog = {
     current: {
       startedAt: runStart,
@@ -74,11 +94,8 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
         lost(lostB, now - DAY, 2, 3, "fled", runStart + 20 * HOUR),
       ],
       points: 236,
-      // Paliers de 100 points atteints pendant la run.
-      milestones: [
-        { points: 100, at: runStart + 30 * HOUR },
-        { points: 200, at: now - 20 * HOUR },
-      ],
+      milestones,
+      curve,
       games: 14,
       winStreak: 2, // une victoire de plus déclenche le tirage de récompense
       streakReward: false,

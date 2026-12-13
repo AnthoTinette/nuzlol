@@ -3625,7 +3625,8 @@ body.wheel-result-open #root {
 
 .dashboard-timeline-meta {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 6px 16px;
   margin: 0 0 8px;
   font-size: 11px;
   font-weight: 600;
@@ -3643,15 +3644,39 @@ body.wheel-result-open #root {
   background: currentColor;
 }
 
-.dashboard-timeline .legend.capture {
-  color: #547e73;
+.dashboard-timeline .legend {
+  color: #555650;
 }
 
-.dashboard-timeline .legend.loss {
-  color: var(--red);
+.dashboard-timeline .legend.win::before {
+  background: #547e73;
 }
 
-.timeline-frame {
+.dashboard-timeline .legend.loss::before {
+  background: var(--red);
+}
+
+.dashboard-timeline .legend.milestone::before {
+  border-radius: 0;
+  background: #f2c14e;
+  box-shadow: 0 0 0 1px #8b7041;
+  transform: rotate(45deg);
+}
+
+.dashboard-timeline .legend.capture::before,
+.dashboard-timeline .legend.lost::before {
+  width: 10px;
+  height: 10px;
+  border: 2px solid #547e73;
+  background: transparent;
+  box-sizing: border-box;
+}
+
+.dashboard-timeline .legend.lost::before {
+  border-color: var(--red);
+}
+
+.score-chart {
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
@@ -3706,161 +3731,231 @@ body.wheel-result-open #root {
   overflow-x: auto;
   overflow-y: hidden;
   cursor: grab;
-  scrollbar-width: thin;
+  scrollbar-width: none; /* défilement conservé (glisser, flèches), barre masquée */
   touch-action: pan-x;
   user-select: none;
+}
+
+.timeline-viewport::-webkit-scrollbar {
+  display: none;
 }
 
 .timeline-viewport.dragging {
   cursor: grabbing;
 }
 
-.timeline-viewport.dragging .timeline-tip {
-  display: none;
+/* Graphique du score : axe des points fixe à gauche, zone qui défile à droite. */
+.score-chart-body {
+  display: flex;
 }
 
-.timeline {
+/* Plein écran : popup à la taille de la page (pas de l'écran), au-dessus d'un voile. Le corps
+   du graphique occupe toute la hauteur sous la barre d'outils. */
+.score-chart-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(20, 20, 18, 0.45);
+}
+
+.score-chart.fullscreen {
+  position: fixed;
+  inset: 24px;
+  z-index: 1001;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 20px 16px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+}
+
+@media (max-width: 640px) {
+  .score-chart.fullscreen {
+    inset: 8px;
+    padding: 8px 10px 10px;
+  }
+}
+
+.score-chart.fullscreen .score-chart-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.score-chart-yaxis {
   position: relative;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  height: 236px;
+  flex: 0 0 38px;
+  color: #82827d;
+  font-size: 10px;
+  font-weight: 600;
 }
 
-/* La ligne du temps, au milieu. */
-.timeline::before {
-  content: "";
+.score-chart-yaxis span {
   position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(50% - 1px);
-  height: 2px;
-  background: var(--line);
+  right: 6px;
+  transform: translateY(-50%);
+  font-variant-numeric: tabular-nums;
 }
 
-.timeline-event {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 64px;
-  margin-left: -32px;
-  display: grid;
-  grid-template-rows: 1fr 20px 1fr;
-  justify-items: center;
+.score-chart-yaxis span.reached {
+  color: #8b7041;
+  font-weight: 800;
+}
+
+.score-chart-viewport {
+  flex: 1;
+  min-width: 0;
   outline: none;
 }
 
-/* Jalon de points : petit losange doré sur la ligne, avec le palier atteint juste en dessous. */
-.timeline-tick {
-  position: absolute;
-  z-index: 1;
-  top: calc(50% - 5px);
-  width: 0;
-  height: 10px;
+.score-chart-viewport:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ink);
 }
 
-.timeline-tick::before {
-  content: "";
-  position: absolute;
-  left: -5px;
-  width: 10px;
-  height: 10px;
-  background: #f2c14e;
-  box-shadow: 0 0 0 2px var(--paper), 0 0 0 3px #8b7041;
-  transform: rotate(45deg);
+.score-chart-content {
+  position: relative;
 }
 
-.timeline-tick span {
-  position: absolute;
-  top: 15px;
-  left: 0;
-  transform: translateX(-50%);
-  color: #8b7041;
+.score-chart-content svg {
+  display: block;
+  overflow: visible;
+}
+
+/* Teinte par centaine de points, adoucie pour que la courbe reste lisible sur les rouges. */
+.score-chart-band {
+  opacity: 0.6;
+}
+
+.score-chart-grid {
+  stroke: #8b7041;
+  stroke-opacity: 0.45;
+  stroke-dasharray: 3 4;
+}
+
+.score-chart-subgrid {
+  stroke: var(--ink);
+  stroke-opacity: 0.08;
+}
+
+.score-chart-baseline {
+  stroke: #82827d;
+  stroke-width: 1;
+}
+
+.score-chart-crosshair {
+  stroke: var(--ink);
+  stroke-opacity: 0.35;
+}
+
+.score-chart-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.score-chart-dot {
+  fill: #82827d;
+  stroke: var(--paper);
+  stroke-width: 2;
+}
+
+.score-chart-dot.win {
+  fill: #547e73;
+}
+
+.score-chart-dot.loss {
+  fill: var(--red);
+}
+
+.score-chart-dot.exhausted {
+  fill: var(--ink);
+}
+
+.score-chart-dot.start {
+  fill: #8b7041;
+}
+
+.score-chart-milestone {
+  fill: #f2c14e;
+  stroke: #8b7041;
+  stroke-width: 1.5;
+}
+
+.score-chart-xlabel {
+  fill: #82827d;
   font-size: 10px;
-  font-weight: 700;
-  white-space: nowrap;
+  font-weight: 600;
+  text-anchor: middle;
 }
 
-.timeline-now {
-  position: absolute;
-  top: calc(50% - 14px);
-  height: 28px;
-  border-left: 2px dashed #82827d;
+.score-chart-xlabel.start {
+  text-anchor: start;
 }
 
-.timeline-now span {
-  position: absolute;
-  bottom: calc(100% + 2px);
-  left: 0;
-  transform: translateX(-50%);
-  color: var(--ink);
+.score-chart-score {
+  fill: var(--ink);
   font-size: 12px;
   font-weight: 800;
-  white-space: nowrap;
+  text-anchor: end;
+  paint-order: stroke;
+  stroke: var(--paper);
+  stroke-width: 4px;
+  stroke-linejoin: round;
 }
 
-.timeline-event img {
-  grid-row: 1;
-  align-self: end;
-  width: 48px;
-  height: 48px;
-  margin-bottom: 4px;
+/* Portraits des arrivées et pertes, posés dans le graphique à côté du point de leur partie.
+   Coupés aux bords de la zone tracée, comme la courbe. */
+.score-chart-marks {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+  pointer-events: none;
+}
+
+.score-chart-marks li {
+  position: absolute;
+}
+
+/* Partie survolée : ses portraits doublent de taille (calculée dans le composant), en douceur. */
+.score-chart-marks li {
+  transition: width 0.15s ease, height 0.15s ease, left 0.15s ease, top 0.15s ease;
+}
+
+.score-chart-marks li.active {
+  z-index: 1;
+}
+
+.score-chart-marks img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
   border: 2px solid #547e73;
   border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--paper);
   object-fit: cover;
   object-position: 50% 20%;
-  transition: transform 0.15s ease;
 }
 
-.timeline-event.start img {
-  width: 56px;
-  height: 56px;
+.score-chart-marks li.start img {
   border-color: #8b7041;
 }
 
-.timeline-event.loss img {
-  grid-row: 3;
-  align-self: start;
-  margin: 4px 0 0;
+.score-chart-marks li.loss img {
   border-color: var(--red);
   filter: grayscale(0.75);
 }
 
-.timeline-event:hover img,
-.timeline-event:focus-visible img {
-  transform: scale(1.12);
-}
-
-.timeline-event:focus-visible img {
-  outline: 2px solid var(--ink);
-  outline-offset: 2px;
-}
-
-.timeline-dot {
-  position: relative;
-  grid-row: 2;
-  align-self: center;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: #547e73;
-}
-
-.timeline-event.start .timeline-dot {
-  background: #8b7041;
-}
-
-.timeline-event.loss .timeline-dot {
-  background: var(--red);
-}
-
-.timeline-tip {
+.score-chart-tip {
   position: absolute;
   z-index: 2;
-  top: calc(50% + 12px);
-  left: 50%;
-  width: max-content;
-  max-width: 200px;
   display: grid;
   gap: 2px;
   padding: 7px 10px;
@@ -3869,55 +3964,27 @@ body.wheel-result-open #root {
   box-shadow: 0 6px 18px rgba(22, 28, 27, 0.12);
   font-size: 11px;
   line-height: 1.35;
-  text-align: center;
-  opacity: 0;
   pointer-events: none;
-  transform: translateX(-50%);
-  transition: opacity 0.12s ease;
 }
 
-/* Perte : portrait en bas, bulle en haut. */
-.timeline-event.loss .timeline-tip {
-  top: auto;
-  bottom: calc(50% + 12px);
-}
-
-/* Aux deux bouts, la bulle se cale sur le bord au lieu d'être centrée. */
-.timeline-event.first .timeline-tip {
-  left: 0;
-  transform: none;
-  text-align: left;
-}
-
-.timeline-event.last .timeline-tip {
-  left: auto;
-  right: 0;
-  transform: none;
-  text-align: right;
-}
-
-.timeline-event:hover .timeline-tip,
-.timeline-event:focus-visible .timeline-tip {
-  opacity: 1;
-}
-
-.timeline-tip strong {
+.score-chart-tip strong {
   font-size: 12px;
 }
 
-.timeline-tip span {
-  color: #777873;
+.score-chart-tip span {
+  color: #555650;
 }
 
-.timeline-event.start .timeline-tip span {
-  color: #8b7041;
+.score-chart-tip .win,
+.score-chart-tip .capture {
+  color: #3f6559;
 }
 
-.timeline-event.loss .timeline-tip span {
+.score-chart-tip .loss {
   color: var(--red);
 }
 
-.timeline-tip em {
+.score-chart-tip em {
   color: #82827d;
   font-style: normal;
 }
@@ -4241,55 +4308,6 @@ body.wheel-result-open #root {
   .nav-links button:not(.active) .nav-label {
     display: none;
   }
-}
-
-/* Fond de la timeline : une teinte par centaine de points, du blanc cassé (0-99) vers un rouge
-   de plus en plus foncé (600 et plus) : la difficulté monte avec le score. */
-.timeline {
-  isolation: isolate; /* les bandes (z-index -1) restent derrière la ligne et les portraits */
-}
-
-.timeline-band {
-  position: absolute;
-  z-index: -1;
-  top: 0;
-  bottom: 0;
-  pointer-events: none;
-}
-
-.timeline-band.band-0 {
-  background: #f4f1ea;
-}
-
-.timeline-band.band-1 {
-  background: #f1e4d9;
-}
-
-.timeline-band.band-2 {
-  background: #edd3c6;
-}
-
-.timeline-band.band-3 {
-  background: #e4b5a6;
-}
-
-.timeline-band.band-4 {
-  background: #d38b7a;
-}
-
-.timeline-band.band-5 {
-  background: #b65a4b;
-}
-
-.timeline-band.band-6 {
-  background: #8a2e26;
-}
-
-/* Sur les fonds foncés, les étiquettes gardent un fond clair pour rester lisibles. */
-.timeline-tick span,
-.timeline-now span {
-  padding: 1px 5px;
-  background: var(--paper);
 }
 
 /* ---------- Dernière chance (dernier champion perdu sur une défaite) ---------- */

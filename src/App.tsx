@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account } from "./AuthGate";
 import { cloudStorage, getSaveStatus, onSaveStatus, type SaveStatus } from "./storage";
 import { createPortal } from "react-dom";
@@ -2566,15 +2566,60 @@ type CurrentRun = {
   // Dernière chance : le dernier champion a été perdu sur une défaite, mais la roue de cette
   // défaite peut encore capturer un champion. La run ne se termine que si la roue échoue.
   lastChance?: boolean;
+  // Score après chaque partie (graphique du dashboard). Absent des runs commencées avant cette
+  // fonctionnalité : le premier point reprend alors le score déjà acquis (legacy).
+  curve?: ScorePoint[];
 };
 type Milestone = { points: number; at: number };
+// Variation de points d'une partie (ou d'un retrait manuel, sans `game`).
+type ScoreStep = {
+  at: number;
+  delta: number;
+  game?: { champion: string; win: boolean; substitute?: boolean; exhausted?: boolean };
+  label?: string;
+};
+type ScorePoint = {
+  at: number;
+  points: number; // score de la run après ce point
+  delta: number;
+  champion?: string;
+  result?: "win" | "loss" | "exhausted";
+  substitute?: boolean;
+  label?: string; // point hors partie (retrait manuel…)
+  legacy?: boolean; // score acquis avant le suivi partie par partie
+};
+
+function addCurvePoints(current: CurrentRun, steps: ScoreStep[]): ScorePoint[] {
+  let running = current.points ?? 0;
+  const known: ScorePoint[] =
+    current.curve ??
+    (running > 0 || (current.games ?? 0) > 0
+      ? [{ at: steps[0]?.at ?? Date.now(), points: running, delta: 0, legacy: true }]
+      : []);
+  const added = steps.map((step): ScorePoint => {
+    running = Math.max(0, running + step.delta);
+    return {
+      at: step.at,
+      points: running,
+      delta: step.delta,
+      ...(step.game
+        ? {
+            champion: step.game.champion,
+            result: step.game.exhausted ? "exhausted" : step.game.win ? "win" : "loss",
+            ...(step.game.substitute ? { substitute: true } : {}),
+          }
+        : { label: step.label ?? "Ajustement" }),
+    };
+  });
+  return [...known, ...added];
+}
 const POINTS_MILESTONE = 100;
 
 // Ajoute les paliers franchis pour la première fois. `steps` : variation de points partie par
 // partie. Les paliers d'une run sans historique, déjà dépassés, ne sont pas datés après coup.
 function addMilestones(
   current: CurrentRun,
-  steps: { at: number; delta: number }[],
+  steps: ScoreStep[],
 ): Milestone[] {
   const known = current.milestones;
   let reached = known
@@ -2611,6 +2656,7 @@ const emptyCurrentRun = (): CurrentRun => ({
   winStreak: 0,
   streakReward: false,
   milestones: [],
+  curve: [],
 });
 
 
@@ -2888,6 +2934,7 @@ type TimelineEvent = {
   kind: "start" | "capture" | "loss";
   champion: Champion;
   detail: string;
+  reason?: string; // perte : raison seule, sans niveau ni points
 };
 
 const lossReasonLabel: Record<string, string> = {
@@ -2934,6 +2981,7 @@ function buildTimeline(current: CurrentRun, inventory: InventoryChampion[]): Tim
       at: champion.lostAt,
       kind: "loss",
       champion,
+      reason: lossReasonLabel[champion.reason ?? "removed"],
       detail: [
         lossReasonLabel[champion.reason ?? "removed"],
         champion.level ? `niv. ${champion.level}` : null,
@@ -2946,33 +2994,129 @@ function buildTimeline(current: CurrentRun, inventory: InventoryChampion[]): Tim
   return events.sort((first, second) => first.at - second.at);
 }
 
-// Timeline zoomable : les événements sont placés selon leur date (zoom 1 = toute la run tient dans
-// la largeur). Glisser pour se déplacer, Ctrl + molette (ou pincer sur un pavé tactile) et les
-// boutons pour zoomer. Deux événements trop proches sont décalés pour ne pas se chevaucher.
-const TIMELINE_PADDING = 48; // marge à chaque bout, en px
-const TIMELINE_MIN_GAP = 58; // écart minimal entre deux portraits, en px
-const TIMELINE_MAX_ZOOM = 60;
-// Fond par centaine de points, de plus en plus rouge à mesure que la run devient difficile :
-// classes band-0 (0-99, blanc cassé) à band-6 (600 et plus, rouge foncé).
-const TIMELINE_BAND_MAX = 6;
+// Graphique de la run : une partie par pas en abscisse, le score en ordonnée. Le fond change de
+// teinte à chaque centaine de points (du blanc cassé au rouge foncé : la difficulté monte), les
+// paliers de 100 sont tracés en pointillés et marqués d'un losange quand la courbe les franchit.
+// Les portraits des arrivées sont posés au-dessus du point de la partie concernée, ceux des
+// pertes en dessous (ou de l'autre côté quand la place manque). Molette pour zoomer.
+const CHART_PAD_X = 30; // marge à chaque bout, en px
+const CHART_PAD_TOP = 12;
+const CHART_HEIGHT = 220; // hauteur de la zone tracée
+const CHART_AXIS = 22; // numéros de partie, sous la courbe
+const CHART_ICON = 26; // portrait d'une arrivée ou d'une perte, dans le graphique
+const CHART_ICON_GAP = 3;
+// Les portraits grossissent avec le zoom jusqu'à ×1,6 : en dessous de leur taille au survol
+// (×CHART_ICON_HOVER), pour que le survol les agrandisse toujours.
+const CHART_ICON_ZOOM_MAX = 1.6;
+const CHART_ICON_HOVER = 3; // taille des portraits de la partie survolée : ×2 la taille de base
+const CHART_TIP_DELAY = 600; // ms de survol immobile avant d'afficher le détail de la partie
+const CHART_ICON_OFFSET = 9; // écart entre le point et le premier portrait
+const CHART_MAX_STEP = 96;
+const CHART_MIN_SPAN = 30; // zoom vertical maximal : 30 points sur toute la hauteur
+const formatZoom = (zoom: number) =>
+  zoom < 10 ? zoom.toFixed(1).replace(".0", "") : String(Math.round(zoom)); // écart maximal entre deux parties (zoom maximal), en px
+const CHART_BANDS = ["#f4f1ea", "#f1e4d9", "#edd3c6", "#e4b5a6", "#d38b7a", "#b65a4b", "#8a2e26"];
 
-function RunTimeline({
+type ChartPoint = {
+  at: number;
+  points: number;
+  delta: number;
+  kind: "start" | "legacy" | "win" | "loss" | "exhausted" | "other";
+  title: string;
+  game?: number; // numéro de la partie comptée
+  substitute?: boolean;
+};
+
+function buildChartPoints(startedAt: number | null, curve: ScorePoint[], score: number) {
+  const points: ChartPoint[] = [
+    {
+      at: startedAt ?? curve[0]?.at ?? Date.now(),
+      points: 0,
+      delta: 0,
+      kind: "start",
+      title: "Début de la run",
+    },
+  ];
+  let game = 0;
+  for (const point of curve) {
+    if (point.legacy) {
+      points.push({ ...point, kind: "legacy", title: "Score avant le suivi partie par partie" });
+    } else if (point.result === "win" || point.result === "loss") {
+      game += 1;
+      points.push({
+        ...point,
+        kind: point.result,
+        game,
+        title: `Partie ${game} · ${point.champion ?? "?"}`,
+      });
+    } else if (point.result === "exhausted") {
+      points.push({ ...point, kind: "exhausted", title: `${point.champion ?? "?"} · partie non comptée` });
+    } else {
+      points.push({ ...point, kind: "other", title: point.label ?? "Ajustement" });
+    }
+  }
+  // Run d'avant cette fonctionnalité, sans aucun point enregistré : on montre le score acquis.
+  if (points.length === 1 && score > 0) {
+    points.push({
+      at: Date.now(),
+      points: score,
+      delta: score,
+      kind: "legacy",
+      title: "Score avant le suivi partie par partie",
+    });
+  }
+  return points;
+}
+
+const chartResultLabel: Record<ChartPoint["kind"], string> = {
+  start: "",
+  legacy: "",
+  win: "Victoire",
+  loss: "Défaite",
+  exhausted: "Mort d'épuisement",
+  other: "",
+};
+
+function RunScoreChart({
+  startedAt,
+  curve,
   events,
   milestones,
   score,
 }: {
+  startedAt: number | null;
+  curve: ScorePoint[];
   events: TimelineEvent[];
   milestones: Milestone[];
-  score: number; // score actuel, affiché au bout de la ligne
+  score: number; // score actuel, affiché au bout de la courbe
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [dragging, setDragging] = useState(false);
-  const drag = useRef<{ x: number; scroll: number; moved: boolean } | null>(null);
-  // Point à garder sous le curseur (ou au centre) pendant un zoom : date et position à l'écran.
-  const anchor = useRef<{ at: number; x: number } | null>(null);
-  const [now] = useState(() => Date.now());
+  const [hover, setHover] = useState<number | null>(null);
+  // Partie dont le détail est affiché : celle survolée depuis CHART_TIP_DELAY ms.
+  const [tip, setTip] = useState<number | null>(null);
+  useEffect(() => {
+    setTip(null);
+    if (hover === null) return;
+    const timer = window.setTimeout(() => setTip(hover), CHART_TIP_DELAY);
+    return () => window.clearTimeout(timer);
+  }, [hover]);
+  // Bas de la vue verticale (en points), quand le zoom n'affiche qu'une partie de l'échelle.
+  const [yLow, setYLow] = useState(0);
+  const plot = useRef<SVGSVGElement>(null);
+  // Identifiant utilisable dans url(#…) : sans les caractères spéciaux de useId.
+  const clipId = `score-clip-${useId().replace(/[^\w-]/g, "")}`;
+  const drag = useRef<{
+    x: number;
+    y: number;
+    scroll: number;
+    low: number;
+    moved: boolean;
+  } | null>(null);
+  // Partie à garder sous le curseur (ou au centre) pendant un zoom : index et position à l'écran.
+  const anchor = useRef<{ index: number; x: number } | null>(null);
 
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -2983,33 +3127,126 @@ function RunTimeline({
     return () => observer.disconnect();
   }, []);
 
-  const start = events[0].at;
-  const end = Math.max(now, events[events.length - 1].at);
-  const span = Math.max(end - start, 60_000);
-  const scale = (Math.max(width - 2 * TIMELINE_PADDING, 120) / span) * zoom; // px par ms
-  const xOf = (at: number) => TIMELINE_PADDING + (at - start) * scale;
-  const timeOf = (x: number) => start + (x - TIMELINE_PADDING) / scale;
+  // Plein écran : popup à la taille de la page, le graphique prend toute la hauteur disponible.
+  const body = useRef<HTMLDivElement>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [bodyHeight, setBodyHeight] = useState(0);
+  // Popup ouverte : Échap la ferme, la page derrière ne défile plus.
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFullscreen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = overflow;
+    };
+  }, [fullscreen]);
+  useLayoutEffect(() => {
+    const element = body.current;
+    if (!element || !fullscreen) return;
+    const observer = new ResizeObserver(() => setBodyHeight(element.clientHeight));
+    observer.observe(element);
+    setBodyHeight(element.clientHeight);
+    return () => observer.disconnect();
+  }, [fullscreen]);
+  const chartHeight =
+    fullscreen && bodyHeight
+      ? Math.max(bodyHeight - CHART_PAD_TOP - CHART_AXIS, CHART_HEIGHT)
+      : CHART_HEIGHT;
 
-  let previous = -Infinity;
-  const positions = events.map((event) => {
-    const x = Math.max(xOf(event.at), previous + TIMELINE_MIN_GAP);
-    previous = x;
-    return x;
-  });
-  const nowX = Math.max(xOf(end), previous + TIMELINE_MIN_GAP / 2);
-  const contentWidth = Math.max(nowX + TIMELINE_PADDING, width);
+  const points = buildChartPoints(startedAt, curve, score);
+  const last = points.length - 1;
+  const baseStep = Math.max(width - 2 * CHART_PAD_X, 120) / Math.max(last, 1);
+  const maxZoom = Math.max(1, CHART_MAX_STEP / baseStep);
+  const step = baseStep * Math.min(zoom, maxZoom);
+  const xOf = (index: number) => CHART_PAD_X + index * step;
+  const indexOf = (x: number) => (x - CHART_PAD_X) / step;
+  const contentWidth = Math.max(width, 2 * CHART_PAD_X + last * step);
 
-  // Jalons de points : un repère chaque fois que le score de la run atteint un nouveau palier.
-  const ticks = milestones
-    .filter((milestone) => milestone.at >= start)
-    .map((milestone) => ({ x: xOf(milestone.at), label: `${milestone.points} pts` }));
-  // Fond d'une couleur différente pour chaque centaine : de 0 au premier jalon, puis d'un jalon au
-  // suivant, et du dernier jusqu'au bout.
-  const bands = [0, ...ticks.map((tick) => tick.x), contentWidth].flatMap((from, index, edges) =>
-    index < edges.length - 1 ? [{ from, to: edges[index + 1], level: index }] : [],
+  // Ordonnée : de 0 à la centaine au-dessus du meilleur score.
+  const top = Math.max(...points.map((point) => point.points), score);
+  const yMax = (Math.floor(top / POINTS_MILESTONE) + 1) * POINTS_MILESTONE;
+  const maxYZoom = Math.max(1, yMax / CHART_MIN_SPAN);
+  // Un seul zoom pour les deux axes : ils grossissent ensemble, chacun jusqu'à sa propre limite.
+  const zoomMax = Math.max(maxZoom, maxYZoom);
+  const sharedZoom = Math.min(Math.max(zoom, 1), zoomMax);
+  const effectiveYZoom = Math.min(sharedZoom, maxYZoom);
+  const span = yMax / effectiveYZoom;
+  const low = Math.min(Math.max(yLow, 0), yMax - span);
+  const yOf = (value: number) => CHART_PAD_TOP + (1 - (value - low) / span) * chartHeight;
+  const hundreds = Array.from({ length: yMax / POINTS_MILESTONE + 1 }, (_, i) => i * POINTS_MILESTONE);
+  // Graduations de la vue : pas assez fin quand on zoome, assez large pour rester lisible.
+  const tickStep = [5, 10, 25, 50, 100, 200, 500, 1000].find((size) => span / size <= 8) ?? 2000;
+  const ticks = Array.from(
+    { length: Math.floor((low + span) / tickStep) - Math.ceil(low / tickStep) + 1 },
+    (_, i) => (Math.ceil(low / tickStep) + i) * tickStep,
   );
+  const clampY = (y: number) => Math.min(Math.max(y, CHART_PAD_TOP), CHART_PAD_TOP + chartHeight);
+  const plotHeight = CHART_PAD_TOP + chartHeight + CHART_AXIS;
+  const totalHeight = plotHeight;
 
-  // Ouverture sur les événements les plus récents.
+  // Arrivées et pertes rattachées à la partie qui les a provoquées (la dernière avant elles).
+  const eventsAt = new Map<number, TimelineEvent[]>();
+  for (const event of events) {
+    let index = 0;
+    if (event.kind !== "start") {
+      for (let i = 1; i <= last; i += 1) if (points[i].at <= event.at) index = i;
+    }
+    eventsAt.set(index, [...(eventsAt.get(index) ?? []), event]);
+  }
+  // Losange sur la partie qui a franchi chaque palier.
+  const reachedAt = new Map<number, number>();
+  for (const milestone of milestones) {
+    const index = points.findIndex(
+      (point, i) => i > 0 && point.at >= milestone.at && point.points >= milestone.points,
+    );
+    if (index > 0) reachedAt.set(index, Math.max(reachedAt.get(index) ?? 0, milestone.points));
+  }
+  // Portraits : arrivées au-dessus du point, pertes en dessous. Si un côté manque de place (point
+  // près d'un bord), sa pile passe de l'autre côté. Les points hors de la vue (zoom) n'en ont pas.
+  const iconSize = Math.round(CHART_ICON * Math.min(Math.sqrt(sharedZoom), CHART_ICON_ZOOM_MAX));
+  const marks = [...eventsAt].flatMap(([index, list]) => {
+    const y = yOf(points[index].points);
+    if (y < CHART_PAD_TOP - 1 || y > CHART_PAD_TOP + chartHeight + 1) return [];
+    const arrivals = list.filter((event) => event.kind !== "loss");
+    const losses = list.filter((event) => event.kind === "loss");
+    // Survol : taille fixe, quel que soit le zoom.
+    const size = index === hover ? CHART_ICON * CHART_ICON_HOVER : iconSize;
+    const room = { above: y, below: CHART_PAD_TOP + chartHeight - y };
+    const need = (count: number) => CHART_ICON_OFFSET + count * (size + CHART_ICON_GAP);
+    const arrivalsAbove = !(need(arrivals.length) > room.above && room.below > room.above);
+    const lossesAbove = need(losses.length) > room.below && room.above > room.below;
+    const above = [...(arrivalsAbove ? arrivals : []), ...(lossesAbove ? losses : [])];
+    const below = [...(arrivalsAbove ? [] : arrivals), ...(lossesAbove ? [] : losses)];
+    const place = (event: TimelineEvent, order: number, up: boolean) => ({
+      key: `${event.kind}-${event.champion.id}-${event.at}`,
+      kind: event.kind,
+      champion: event.champion,
+      index,
+      up,
+      x: xOf(index),
+      size,
+      y: up
+        ? y - CHART_ICON_OFFSET - (order + 1) * size - order * CHART_ICON_GAP
+        : y + CHART_ICON_OFFSET + order * (size + CHART_ICON_GAP),
+    });
+    return [
+      ...above.map((event, order) => place(event, order, true)),
+      ...below.map((event, order) => place(event, order, false)),
+    ];
+  });
+  // Numéros de partie : assez espacés pour rester lisibles.
+  const gameEvery = [1, 2, 5, 10, 20, 50, 100].find((every) => every * step >= 34) ?? 200;
+
+  const path = points
+    .map((point, index) => `${index ? "L" : "M"}${xOf(index).toFixed(1)},${yOf(point.points).toFixed(1)}`)
+    .join(" ");
+
+  // Ouverture sur les parties les plus récentes.
   const opened = useRef(false);
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -3018,138 +3255,338 @@ function RunTimeline({
     element.scrollLeft = element.scrollWidth;
   }, [width]);
 
-  // Après un zoom, on replace le point d'ancrage au même endroit de l'écran.
+  // Après un zoom, on replace la partie d'ancrage au même endroit de l'écran.
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!element || !anchor.current) return;
-    element.scrollLeft = xOf(anchor.current.at) - anchor.current.x;
+    element.scrollLeft = xOf(anchor.current.index) - anchor.current.x;
     anchor.current = null;
   });
 
-  function zoomTo(next: number, screenX?: number) {
+  const effectiveZoom = Math.min(sharedZoom, maxZoom);
+  // Zoom des deux axes autour du curseur (le centre par défaut) : la partie et la valeur de points
+  // sous le curseur y restent.
+  function zoomTo(next: number, screenX?: number, plotY = CHART_PAD_TOP + chartHeight / 2) {
     const element = viewport.current;
-    const clamped = Math.min(Math.max(next, 1), TIMELINE_MAX_ZOOM);
-    if (!element || clamped === zoom) return;
+    const clamped = Math.min(Math.max(next, 1), zoomMax);
+    if (!element || clamped === sharedZoom) return;
     const x = screenX ?? element.clientWidth / 2;
-    anchor.current = { at: timeOf(element.scrollLeft + x), x };
+    if (Math.min(clamped, maxZoom) !== effectiveZoom) {
+      anchor.current = { index: indexOf(element.scrollLeft + x), x };
+    }
+    const above = Math.min(Math.max((plotY - CHART_PAD_TOP) / chartHeight, 0), 1);
+    const value = low + (1 - above) * span;
+    const nextSpan = yMax / Math.min(clamped, maxYZoom);
+    setYLow(Math.min(Math.max(value - (1 - above) * nextSpan, 0), yMax - nextSpan));
     setZoom(clamped);
   }
+  function zoomBoth(factor: number, screenX?: number, plotY?: number) {
+    zoomTo(sharedZoom * factor, screenX, plotY);
+  }
+  function resetZoom() {
+    zoomTo(1);
+    setYLow(0);
+  }
 
-  // Ctrl + molette, ou pincement sur un pavé tactile (le navigateur l'envoie avec ctrlKey).
-  // La molette seule continue de faire défiler la page.
-  const zoomRef = useRef(zoomTo);
-  zoomRef.current = zoomTo;
+  // Molette : zoom horizontal et vertical autour du curseur (pincement sur un pavé tactile aussi,
+  // envoyé avec ctrlKey). Un défilement surtout horizontal (pavé tactile, Maj + molette) fait
+  // simplement défiler le graphique.
+  const wheelRef = useRef<(event: WheelEvent) => void>(() => {});
+  wheelRef.current = (event: WheelEvent) => {
+    const element = viewport.current;
+    if (!element || Math.abs(event.deltaX) > Math.abs(event.deltaY) || event.shiftKey) return;
+    event.preventDefault();
+    const delta = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1);
+    const factor = Math.exp(-delta * (event.ctrlKey ? 0.01 : 0.0015));
+    const rect = element.getBoundingClientRect();
+    const plotRect = plot.current?.getBoundingClientRect();
+    zoomBoth(factor, event.clientX - rect.left, plotRect ? event.clientY - plotRect.top : undefined);
+  };
   useEffect(() => {
     const element = viewport.current;
     if (!element) return;
-    const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey) return;
-      event.preventDefault();
-      const rect = element.getBoundingClientRect();
-      zoomRef.current(zoom * Math.exp(-event.deltaY * 0.01), event.clientX - rect.left);
-    };
+    const onWheel = (event: WheelEvent) => wheelRef.current(event);
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, [zoom]);
+  }, []);
 
   function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
     if (event.button !== 0 || !viewport.current) return;
-    drag.current = { x: event.clientX, scroll: viewport.current.scrollLeft, moved: false };
+    drag.current = {
+      x: event.clientX,
+      y: event.clientY,
+      scroll: viewport.current.scrollLeft,
+      low,
+      moved: false,
+    };
   }
   function onPointerMove(event: React.PointerEvent<HTMLDivElement>) {
     const element = viewport.current;
-    if (!drag.current || !element) return;
+    if (!element) return;
+    if (!drag.current) {
+      // Survol : la partie la plus proche du curseur.
+      const rect = element.getBoundingClientRect();
+      const index = Math.round(indexOf(event.clientX - rect.left + element.scrollLeft));
+      setHover(Math.min(Math.max(index, 0), last));
+      return;
+    }
     const delta = event.clientX - drag.current.x;
-    if (!drag.current.moved && Math.abs(delta) < 4) return;
+    const deltaY = event.clientY - drag.current.y;
+    if (!drag.current.moved && Math.abs(delta) < 4 && Math.abs(deltaY) < 4) return;
     if (!drag.current.moved) {
       drag.current.moved = true;
       setDragging(true);
+      setHover(null);
       element.setPointerCapture(event.pointerId);
     }
     element.scrollLeft = drag.current.scroll - delta;
+    // Zoomé verticalement : glisser vers le bas fait monter dans les points.
+    if (effectiveYZoom > 1) {
+      setYLow(
+        Math.min(Math.max(drag.current.low + (deltaY * span) / chartHeight, 0), yMax - span),
+      );
+    }
   }
   function endDrag(event: React.PointerEvent<HTMLDivElement>) {
     if (drag.current?.moved) viewport.current?.releasePointerCapture(event.pointerId);
     drag.current = null;
     setDragging(false);
   }
+  // Clavier : flèches pour passer d'une partie à l'autre.
+  function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    event.preventDefault();
+    const next = Math.min(
+      Math.max((hover ?? last) + (event.key === "ArrowRight" ? 1 : -1), 0),
+      last,
+    );
+    setHover(next);
+    const element = viewport.current;
+    if (element) {
+      const x = xOf(next);
+      if (x < element.scrollLeft + 40 || x > element.scrollLeft + element.clientWidth - 40) {
+        element.scrollLeft = x - element.clientWidth / 2;
+      }
+    }
+  }
+
+  const hovered = tip !== null && tip <= last ? points[tip] : null;
+  const hoveredEvents = tip !== null ? (eventsAt.get(tip) ?? []) : [];
+  const tipWidth = 210;
 
   return (
-    <div className="timeline-frame">
+    <>
+    {fullscreen && <div className="score-chart-backdrop" onClick={() => setFullscreen(false)} />}
+    <div
+      className={`score-chart ${fullscreen ? "fullscreen" : ""}`}
+      {...(fullscreen ? { role: "dialog", "aria-modal": true, "aria-label": "Score de la run" } : {})}
+    >
       <div className="timeline-tools">
-        <span>Glisser pour se déplacer · Ctrl + molette pour zoomer</span>
-        <button onClick={() => zoomTo(zoom / 1.6)} disabled={zoom <= 1} aria-label="Dézoomer">
+        <span>Molette pour zoomer · glisser pour se déplacer · flèches pour parcourir</span>
+        <button
+          onClick={() => zoomBoth(1 / 1.6)}
+          disabled={sharedZoom <= 1}
+          aria-label="Dézoomer"
+        >
           −
         </button>
-        <b>×{zoom < 10 ? zoom.toFixed(1).replace(".0", "") : Math.round(zoom)}</b>
+        <b title="Zoom des parties et des points, ensemble">×{formatZoom(sharedZoom)}</b>
         <button
-          onClick={() => zoomTo(zoom * 1.6)}
-          disabled={zoom >= TIMELINE_MAX_ZOOM}
+          onClick={() => zoomBoth(1.6)}
+          disabled={sharedZoom >= zoomMax}
           aria-label="Zoomer"
         >
           +
         </button>
-        <button className="timeline-fit" onClick={() => zoomTo(1)} disabled={zoom === 1}>
+        <button
+          className="timeline-fit"
+          onClick={resetZoom}
+          disabled={sharedZoom === 1}
+        >
           Tout voir
         </button>
+        <button
+          className="timeline-fit"
+          onClick={() => setFullscreen((open) => !open)}
+          aria-pressed={fullscreen}
+          title={fullscreen ? "Fermer (Échap)" : "Agrandir le graphique à la taille de la page"}
+        >
+          {fullscreen ? "Fermer" : "Plein écran"}
+        </button>
       </div>
-      <div
-        className={`timeline-viewport ${dragging ? "dragging" : ""}`}
-        ref={viewport}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-      >
-        <ol className="timeline" style={{ width: contentWidth }}>
-          {bands.map((band) => (
-            <li
-              key={`band-${band.level}`}
-              className={`timeline-band band-${Math.min(band.level, TIMELINE_BAND_MAX)}`}
-              style={{ left: band.from, width: Math.max(band.to - band.from, 0) }}
+      <div className="score-chart-body" ref={body}>
+        {/* Axe des points, fixe pendant le défilement. */}
+        <div className="score-chart-yaxis" style={{ height: totalHeight }} aria-hidden="true">
+          {ticks.map((value) => (
+            <span
+              key={value}
+              className={milestones.some((m) => m.points === value) ? "reached" : ""}
+              style={{ top: yOf(value) }}
+            >
+              {value}
+            </span>
+          ))}
+        </div>
+        <div
+          className={`timeline-viewport score-chart-viewport ${dragging ? "dragging" : ""}`}
+          ref={viewport}
+          tabIndex={0}
+          role="img"
+          aria-label={`Score de la run partie par partie : ${points.filter((p) => p.game).length} parties, score actuel ${formatPoints(score)}`}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onPointerLeave={() => setHover(null)}
+          onKeyDown={onKeyDown}
+          onBlur={() => setHover(null)}
+        >
+          <div className="score-chart-content" style={{ width: contentWidth, height: totalHeight }}>
+            <svg ref={plot} width={contentWidth} height={plotHeight} aria-hidden="true">
+              <defs>
+                <clipPath id={clipId}>
+                  <rect x={0} y={CHART_PAD_TOP - 7} width={contentWidth} height={chartHeight + 14} />
+                </clipPath>
+              </defs>
+              {/* Tout ce qui suit l'échelle des points est coupé aux bords de la vue. */}
+              <g clipPath={`url(#${clipId})`}>
+              {hundreds.slice(0, -1).map((value, level) => (
+                <rect
+                  key={`band-${value}`}
+                  x={0}
+                  y={yOf(value + POINTS_MILESTONE)}
+                  width={contentWidth}
+                  height={yOf(value) - yOf(value + POINTS_MILESTONE)}
+                  fill={CHART_BANDS[Math.min(level, CHART_BANDS.length - 1)]}
+                  className="score-chart-band"
+                />
+              ))}
+              {/* Paliers de 100 en pointillés, graduations plus fines (zoom) en trait léger. */}
+              {[...new Set([...hundreds, ...ticks])].map((value) => (
+                <line
+                  key={`grid-${value}`}
+                  x1={0}
+                  x2={contentWidth}
+                  y1={yOf(value)}
+                  y2={yOf(value)}
+                  className={
+                    value === 0
+                      ? "score-chart-baseline"
+                      : value % POINTS_MILESTONE === 0
+                        ? "score-chart-grid"
+                        : "score-chart-subgrid"
+                  }
+                />
+              ))}
+              {hover !== null && (
+                <line
+                  x1={xOf(hover)}
+                  x2={xOf(hover)}
+                  y1={CHART_PAD_TOP}
+                  y2={CHART_PAD_TOP + chartHeight}
+                  className="score-chart-crosshair"
+                />
+              )}
+              <path d={path} className="score-chart-line" />
+              {points.map((point, index) => (
+                <circle
+                  key={`dot-${index}`}
+                  cx={xOf(index)}
+                  cy={yOf(point.points)}
+                  r={hover === index ? 6 : step < 9 ? 2.5 : 4}
+                  className={`score-chart-dot ${point.kind}`}
+                />
+              ))}
+              {[...reachedAt].map(([index, value]) => (
+                <rect
+                  key={`milestone-${value}`}
+                  x={xOf(index) - 5}
+                  y={yOf(value) - 5}
+                  width={10}
+                  height={10}
+                  transform={`rotate(45 ${xOf(index)} ${yOf(value)})`}
+                  className="score-chart-milestone"
+                />
+              ))}
+              </g>
+              {points.map((point, index) =>
+                point.game && (point.game === 1 || point.game % gameEvery === 0) ? (
+                  <text
+                    key={`game-${index}`}
+                    x={xOf(index)}
+                    y={CHART_PAD_TOP + chartHeight + 15}
+                    className="score-chart-xlabel"
+                  >
+                    {point.game}
+                  </text>
+                ) : null,
+              )}
+              <text x={xOf(0)} y={CHART_PAD_TOP + chartHeight + 15} className="score-chart-xlabel start">
+                Début
+              </text>
+              {/* Score actuel, au bout de la courbe. */}
+              <text
+                x={xOf(last) - 8}
+                y={Math.max(clampY(yOf(points[last].points)) - 10, CHART_PAD_TOP + 10)}
+                className="score-chart-score"
+              >
+                {formatPoints(score)}
+              </text>
+            </svg>
+            {/* Arrivées et pertes, dans le graphique, à côté du point de leur partie. */}
+            <ol
+              className="score-chart-marks"
+              style={{ width: contentWidth, height: CHART_PAD_TOP + chartHeight }}
               aria-hidden="true"
-            />
-          ))}
-          {ticks.map((tick) => (
-            <li
-              key={tick.label}
-              className="timeline-tick"
-              style={{ left: tick.x }}
-              title={`Palier de ${tick.label} atteint`}
             >
-              <span>{tick.label}</span>
-            </li>
-          ))}
-          {events.map((event, index) => (
-            <li
-              key={`${event.kind}-${event.champion.id}-${event.at}-${index}`}
-              className={`timeline-event ${event.kind} ${index === 0 ? "first" : ""} ${
-                index === events.length - 1 ? "last" : ""
-              }`}
-              style={{ left: positions[index] }}
-              tabIndex={0}
-              aria-label={`${event.champion.name} · ${event.detail} · ${formatDateTime(event.at)}`}
-            >
-              <img src={imageUrl(event.champion.id)} alt="" loading="lazy" draggable={false} />
-              <span className="timeline-dot" aria-hidden="true" />
-              {/* Détail au survol (ou au focus clavier), du côté libre de la ligne. */}
-              <span className="timeline-tip" aria-hidden="true">
-                <strong>{event.champion.name}</strong>
-                <span>{event.detail}</span>
-                <em>{formatDateTime(event.at)}</em>
-              </span>
-            </li>
-          ))}
-          <li
-            className="timeline-now"
-            style={{ left: nowX }}
-            title={`Score actuel de la run : ${formatPoints(score)}`}
-          >
-            <span>{formatPoints(score)}</span>
-          </li>
-        </ol>
+              {marks.map((mark) => (
+                <li
+                  key={mark.key}
+                  className={`${mark.kind} ${mark.up ? "up" : "down"} ${mark.index === hover ? "active" : ""}`}
+                  style={{ left: mark.x - mark.size / 2, top: mark.y, width: mark.size, height: mark.size }}
+                >
+                  <img src={imageUrl(mark.champion.id)} alt="" loading="lazy" draggable={false} />
+                </li>
+              ))}
+            </ol>
+            {hovered && tip !== null && (
+              <div
+                className="score-chart-tip"
+                style={{
+                  left: Math.min(Math.max(xOf(tip) - tipWidth / 2, 4), contentWidth - tipWidth - 4),
+                  width: tipWidth,
+                  // Au-dessus du point s'il est bas, en dessous s'il est haut.
+                  ...(clampY(yOf(hovered.points)) > CHART_PAD_TOP + chartHeight / 2
+                    ? { bottom: totalHeight - clampY(yOf(hovered.points)) + 14 }
+                    : { top: clampY(yOf(hovered.points)) + 14 }),
+                }}
+                aria-hidden="true"
+              >
+                <strong>{hovered.title}</strong>
+                {chartResultLabel[hovered.kind] && (
+                  <span className={hovered.kind}>
+                    {chartResultLabel[hovered.kind]}
+                    {hovered.substitute ? " · remplaçant" : ""}
+                  </span>
+                )}
+                {reachedAt.has(tip) && <span>Palier de {reachedAt.get(tip)} atteint</span>}
+                {hoveredEvents.map((event) => (
+                  <span
+                    key={`${event.kind}-${event.champion.id}-${event.at}`}
+                    className={event.kind === "loss" ? "loss" : "capture"}
+                  >
+                    {event.kind === "start" ? "Starter" : event.kind === "loss" ? "Perdu" : "Capturé"} :{" "}
+                    {event.champion.name}
+                    {event.kind === "loss" && event.reason ? ` (${event.reason})` : ""}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     </div>
+    </>
   );
 }
 
@@ -3409,21 +3846,26 @@ function DashboardPage({
         </div>
       )}
 
-      <section className="dashboard-timeline" aria-label="Timeline des captures et pertes">
+      <section className="dashboard-timeline" aria-label="Score de la run partie par partie">
         <p className="dashboard-timeline-meta">
+          <span className="legend win">Victoire</span>
+          <span className="legend loss">Défaite</span>
+          <span className="legend milestone">Palier de {POINTS_MILESTONE}</span>
           <span className="legend capture">
             {arrivals} arrivée{arrivals > 1 ? "s" : ""}
           </span>
-          <span className="legend loss">
+          <span className="legend lost">
             {current.lost.length} perte{current.lost.length > 1 ? "s" : ""}
           </span>
         </p>
         {timeline.length === 0 ? (
-          <p className="runlog-empty">Rien pour l'instant : la timeline démarre avec le starter.</p>
+          <p className="runlog-empty">Rien pour l'instant : le graphique démarre avec le starter.</p>
         ) : (
-          <RunTimeline
+          <RunScoreChart
+            startedAt={current.startedAt}
+            curve={current.curve ?? []}
             events={timeline}
-            milestones={run.started ? (current.milestones ?? []) : []}
+            milestones={current.milestones ?? []}
             score={current.points ?? 0}
           />
         )}
@@ -3814,7 +4256,7 @@ type SyncOutcome = {
   exhausted: string[]; // champions devenus épuisés pendant cette synchro
   rested: string[]; // champions qui ne sont plus épuisés (fatigue retombée à 0)
   blocked: { id: string; name: string; at: number }[]; // parties non comptées : champion épuisé joué
-  steps: { at: number; delta: number }[]; // points de chaque partie comptée, dans l'ordre
+  steps: ScoreStep[]; // points de chaque partie comptée, dans l'ordre
 };
 
 // Rejoue les parties dans l'ordre : chaque champion présent à la fin d'une partie qu'il n'a pas
@@ -3849,7 +4291,7 @@ function applyMatches(
   const exhaustedNow = new Set<string>();
   const restedNow = new Set<string>();
   const blocked: { id: string; name: string; at: number }[] = [];
-  const steps: { at: number; delta: number }[] = [];
+  const steps: ScoreStep[] = [];
 
   for (const match of ordered) {
     const eligible = team.filter((champion) => match.playedAt > champion.syncedAt);
@@ -3873,7 +4315,11 @@ function applyMatches(
       for (const champion of eligible) champion.syncedAt = match.playedAt;
       const penalty = lossPenalty(levelOf(forbidden));
       points.lost += penalty;
-      steps.push({ at: match.playedAt, delta: -penalty });
+      steps.push({
+        at: match.playedAt,
+        delta: -penalty,
+        game: { champion: forbidden.name, win: match.win, exhausted: true },
+      });
       fled.push({ champion: forbidden, at: match.playedAt, reason: "exhausted" });
       team = team.filter((champion) => champion !== forbidden);
       if (!team.length) break;
@@ -3944,7 +4390,15 @@ function applyMatches(
     if (match.win && !isSubstitute) {
       points.team += teamBonusPoints(team.filter((champion) => levelOf(champion) >= 2).length);
     }
-    steps.push({ at: match.playedAt, delta: pointsTotal(points) - pointsBefore });
+    steps.push({
+      at: match.playedAt,
+      delta: pointsTotal(points) - pointsBefore,
+      game: {
+        champion: played[0]?.name ?? match.championName,
+        win: match.win,
+        ...(isSubstitute ? { substitute: true } : {}),
+      },
+    });
     if (!team.length) break;
   }
 
@@ -4624,7 +5078,7 @@ export default function App({ account }: { account: Account }) {
     lost: LostChampion[],
     pointsDelta: number,
     gamesDelta: number,
-    steps: { at: number; delta: number }[] = [{ at: Date.now(), delta: pointsDelta }],
+    steps: ScoreStep[] = [{ at: Date.now(), delta: pointsDelta }],
     lastChance = false,
   ) {
     const { run: currentRun, championCatalog: catalog } = latest.current;
@@ -4643,6 +5097,7 @@ export default function App({ account }: { account: Account }) {
         const points = Math.max(0, (log.current.points ?? 0) + pointsDelta);
         const games = (log.current.games ?? 0) + gamesDelta;
         const milestones = addMilestones(log.current, steps);
+        const curve = addCurvePoints(log.current, steps);
         if (!ending) {
           return {
             ...log,
@@ -4652,6 +5107,7 @@ export default function App({ account }: { account: Account }) {
               points,
               games,
               milestones,
+              curve,
               ...(lastChance ? { lastChance: true, winStreak: 0 } : {}),
             },
           };
@@ -4692,6 +5148,13 @@ export default function App({ account }: { account: Account }) {
       [toLost(removed, Date.now(), "removed")],
       -lossPenalty(levelOf(removed)),
       0,
+      [
+        {
+          at: Date.now(),
+          delta: -lossPenalty(levelOf(removed)),
+          label: `${removed.name} retiré de l'équipe`,
+        },
+      ],
     );
   }
 
