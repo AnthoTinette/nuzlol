@@ -3597,6 +3597,64 @@ body.wheel-result-open #root {
   grid-template-columns: repeat(5, 1fr);
 }
 
+/* Avancement du LoLdex : même tuile que les autres chiffres, cliquable, avec une jauge. */
+.dashboard-dex {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  padding: 20px 22px;
+  border: none;
+  border-left: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+
+.dashboard-dex:hover {
+  background: rgba(184, 134, 59, 0.1);
+}
+
+.dashboard-dex:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
+.dashboard-dex span {
+  color: #777873;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+
+.dashboard-dex strong {
+  font-family: "Manrope", sans-serif;
+  font-size: 28px;
+  letter-spacing: -0.04em;
+}
+
+.dashboard-dex i {
+  display: block;
+  height: 4px;
+  overflow: hidden;
+  background: var(--paper-deep);
+}
+
+.dashboard-dex i b {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #c9973f, #b87333);
+  transition: width 300ms ease;
+}
+
+.dashboard-dex em {
+  color: #777873;
+  font-size: 11px;
+  font-style: normal;
+}
+
 .dashboard-kpis small {
   color: #777873;
   font-size: 13px;
@@ -4206,7 +4264,7 @@ body.wheel-result-open #root {
 
 .dashboard-matches li {
   display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto auto;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   padding: 7px 12px 7px 8px;
@@ -4239,7 +4297,8 @@ body.wheel-result-open #root {
     grid-template-columns: repeat(2, 1fr);
   }
 
-  .dashboard-kpis > div + div {
+  .dashboard-kpis > div + div,
+  .dashboard-kpis > .dashboard-dex {
     border-left: none;
   }
 }
@@ -4593,7 +4652,7 @@ body.wheel-result-open #root {
 }
 
 .lodex-grid > li.caught .lodex-card {
-  --frame: var(--champion-color, #8c7a4e);
+  --frame: #e4e8ed;
   background:
     linear-gradient(160deg, rgba(255, 255, 255, 0.14), transparent 45%),
     linear-gradient(
@@ -4603,11 +4662,86 @@ body.wheel-result-open #root {
     );
 }
 
+/* Capturée : contour argenté brillant, dégradé métallique à bandes nettes, avec un éclat qui
+   balaie le cadre en continu. */
+.lodex-grid > li.caught .lodex-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  padding: 4px;
+  border-radius: inherit;
+  background:
+    linear-gradient(
+      115deg,
+      transparent 40%,
+      rgba(255, 255, 255, 0.95) 48%,
+      #ffffff 50%,
+      rgba(255, 255, 255, 0.95) 52%,
+      transparent 60%
+    ),
+    linear-gradient(
+      135deg,
+      #ffffff 0%,
+      #c3c9d1 12%,
+      #8c939d 24%,
+      #f7f9fb 36%,
+      #aab1ba 50%,
+      #ffffff 62%,
+      #7f8691 76%,
+      #dfe3e8 88%,
+      #ffffff 100%
+    );
+  background-size:
+    250% 250%,
+    100% 100%;
+  background-repeat: no-repeat;
+  animation: lodex-silver var(--shine-duration, 3.2s) ease-in-out var(--shine-delay, 0s) infinite;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  filter: drop-shadow(0 0 2px rgba(255, 255, 255, 0.7));
+  pointer-events: none;
+}
+
+@keyframes lodex-silver {
+  0% {
+    background-position:
+      120% 120%,
+      0 0;
+  }
+  60%,
+  100% {
+    background-position:
+      -20% -20%,
+      0 0;
+  }
+}
+
+.lodex-grid > li.caught .lodex-card {
+  box-shadow:
+    inset 0 0 0 2px var(--frame),
+    inset 0 0 0 3px rgba(0, 0, 0, 0.6),
+    0 0 10px rgba(225, 232, 240, 0.45),
+    0 6px 16px rgba(22, 28, 27, 0.22);
+}
+
 .lodex-grid > li.caught:hover .lodex-card {
   box-shadow:
     inset 0 0 0 2px var(--frame),
     inset 0 0 0 3px rgba(0, 0, 0, 0.6),
+    0 0 16px rgba(235, 240, 246, 0.7),
     0 14px 28px rgba(22, 28, 27, 0.32);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lodex-grid > li.caught .lodex-card::before {
+    animation: none;
+  }
 }
 
 .lodex-art {

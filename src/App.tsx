@@ -4023,6 +4023,7 @@ function DashboardPage({
   onNavigate,
   reconstruct,
   onReconstruct,
+  dex,
 }: {
   run: RunState;
   log: RunLog;
@@ -4030,7 +4031,10 @@ function DashboardPage({
   catalog: Champion[];
   myKey: string | null;
   historyVersion: number;
-  onNavigate: (page: "draw" | "history" | "ranking" | "runs" | "inventory" | "wheel") => void;
+  onNavigate: (
+    page: "draw" | "history" | "ranking" | "runs" | "inventory" | "wheel" | "lodex",
+  ) => void;
+  dex: Dex;
   reconstruct:
     | { status: "running"; found: number }
     | { status: "done" | "error"; message: string }
@@ -4059,6 +4063,8 @@ function DashboardPage({
   const teamSize = inventory.reduce((total, item) => total + item.quantity, 0);
   const playable = playableIds(inventory);
   const arrivals = timeline.filter((event) => event.kind !== "loss").length;
+  const dexCaught = catalog.filter((champion) => dex[champion.id]).length;
+  const dexPercent = catalog.length ? Math.round((dexCaught / catalog.length) * 100) : 0;
   const [rulesOpen, setRulesOpen] = useState(false);
   // Score acquis avant le suivi partie par partie : la courbe peut être reconstituée.
   const hasLegacyScore = current.curve
@@ -4155,7 +4161,10 @@ function DashboardPage({
       <div className="history-summary dashboard-kpis">
         <div>
           <span>Points</span>
-          <strong>{run.started ? (current.points ?? 0) : "–"}</strong>
+          <strong>
+            {run.started ? (current.points ?? 0) : "–"}
+            <small> · record {bestScore}</small>
+          </strong>
         </div>
         <div>
           <span>Parties comptées</span>
@@ -4175,10 +4184,22 @@ function DashboardPage({
             {players && myIndex >= 0 && <small> / {players.length}</small>}
           </strong>
         </div>
-        <div>
-          <span>Meilleur score</span>
-          <strong>{bestScore}</strong>
-        </div>
+        {/* Avancement du LoLdex : champions capturés au moins une fois, toutes runs confondues. */}
+        <button
+          className="dashboard-dex"
+          onClick={() => onNavigate("lodex")}
+          title="Ouvrir le LoLdex"
+        >
+          <span>LoLdex</span>
+          <strong>
+            {dexCaught}
+            <small> / {catalog.length || "–"}</small>
+          </strong>
+          <i aria-hidden="true">
+            <b style={{ width: `${dexPercent}%` }} />
+          </i>
+          <em>{dexPercent} % capturés</em>
+        </button>
       </div>
 
       <div className="dashboard-grid">
@@ -4322,7 +4343,6 @@ function DashboardPage({
                   </span>
                 </div>
                 <b>{match.win ? "Victoire" : "Défaite"}</b>
-                <em>{formatAgo(match.playedAt)}</em>
               </li>
             ))}
           </ul>
@@ -5090,6 +5110,18 @@ function mergeDex(dex: Dex, captures: { id: string; at: number }[]): Dex | null 
 // Illustration verticale du champion (écran de chargement), au format d'une carte.
 const loadingUrl = (id: string) => `${DDRAGON}/cdn/img/champion/loading/${id}_0.jpg`;
 
+// Éclat du contour argenté : durée et décalage propres à chaque carte, pour qu'elles ne
+// brillent pas toutes en même temps. Vrai tirage au hasard, fait une fois à l'ouverture de la
+// page (voir LolDexPage) : aucune suite régulière, donc aucun alignement entre lignes ou colonnes.
+function shineTiming() {
+  const duration = 2.6 + Math.random() * 2.8; // 2,6 à 5,4 s
+  const phase = Math.random();
+  return {
+    "--shine-duration": `${duration.toFixed(2)}s`,
+    "--shine-delay": `${(-phase * duration).toFixed(2)}s`,
+  };
+}
+
 // Survol d'une carte : elle s'incline vers le curseur et un reflet suit la souris.
 function tiltCard(event: React.PointerEvent<HTMLElement>) {
   if (event.pointerType !== "mouse") return;
@@ -5129,6 +5161,11 @@ function LolDexPage({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "caught" | "missing">("all");
+  // Rythme de l'éclat tiré une fois par champion : il ne change pas pendant la recherche.
+  const shineTimings = useMemo(
+    () => new Map(catalog.map((champion) => [champion.id, shineTiming()])),
+    [catalog],
+  );
   const inTeam = new Set(inventory.map((champion) => champion.id));
   const caught = catalog.filter((champion) => dex[champion.id]).length;
   const percent = catalog.length ? Math.round((caught / catalog.length) * 100) : 0;
@@ -5203,7 +5240,7 @@ function LolDexPage({
               <li
                 key={champion.id}
                 className={entry ? "caught" : "missing"}
-                style={{ "--champion-color": champion.color } as React.CSSProperties}
+                style={{ "--champion-color": champion.color, ...shineTimings.get(champion.id) } as React.CSSProperties}
                 title={
                   entry
                     ? `${champion.name} · capturé ${count > 1 ? `${count} fois, la première le` : "le"} ${formatDexDate(entry.firstAt)}`
@@ -5915,7 +5952,7 @@ export default function App({ account }: { account: Account }) {
       : saveStatus === "saving"
         ? "Sauvegarde en cours…"
         : "Données sauvegardées";
-  function openFromMenu(target: "history" | "runs") {
+  function openFromMenu(target: "history" | "runs" | "ranking") {
     setPage(target);
     setAccountMenuOpen(false);
   }
@@ -6037,14 +6074,6 @@ export default function App({ account }: { account: Account }) {
             <span className="nav-label">LoLdex</span>
           </button>
           <button
-            className={page === "ranking" ? "active" : ""}
-            onClick={() => setPage("ranking")}
-            title="Classement"
-          >
-            <Icon name="trophy" size={18} />
-            <span className="nav-label">Classement</span>
-          </button>
-          <button
             className={page === "inventory" ? "active" : ""}
             title="Inventaire"
             onClick={() => setPage("inventory")}
@@ -6057,7 +6086,7 @@ export default function App({ account }: { account: Account }) {
           <div className="account-menu" ref={accountMenuRef}>
             <button
               className={`account-chip save-${saveStatus} ${
-                accountMenuOpen || page === "history" || page === "runs" ? "active" : ""
+                accountMenuOpen || page === "history" || page === "runs" || page === "ranking" ? "active" : ""
               }`}
               onClick={() => setAccountMenuOpen((open) => !open)}
               aria-haspopup="menu"
@@ -6094,6 +6123,14 @@ export default function App({ account }: { account: Account }) {
                 >
                   <Icon name="flag" size={17} />
                   Runs
+                </button>
+                <button
+                  role="menuitem"
+                  className={page === "ranking" ? "current" : ""}
+                  onClick={() => openFromMenu("ranking")}
+                >
+                  <Icon name="trophy" size={17} />
+                  Classement
                 </button>
                 <hr />
                 <button
@@ -6351,6 +6388,7 @@ export default function App({ account }: { account: Account }) {
           onNavigate={setPage}
           reconstruct={reconstruct}
           onReconstruct={reconstructRunCurve}
+          dex={dex}
         />
       ) : page === "runs" ? (
         <RunLogPage
