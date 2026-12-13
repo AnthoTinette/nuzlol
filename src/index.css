@@ -2455,7 +2455,7 @@ body.wheel-result-open #root {
 }
 
 .boredom em {
-  min-width: 62px; /* aligne les jauges Ennui et Surexpo */
+  min-width: 62px; /* aligne les jauges Ennui et Fatigue */
   margin-right: 4px;
   color: rgba(255, 255, 255, 0.6);
   font-size: 9px;

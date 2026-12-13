@@ -9,7 +9,7 @@ type Champion = { id: string; name: string; title: string; color: string };
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 // Mêmes règles que dans App.tsx : points rapportés par les niveaux d'un champion.
-const levelUpPoints = (level: number) => (level < 2 ? 0 : Math.max(2, 8 - level));
+const levelUpPoints = (level: number) => (level < 2 ? 0 : Math.round(5 * 1.25 ** (level - 2)));
 const championValue = (level: number) => {
   let total = 0;
   for (let step = 2; step <= level; step += 1) total += levelUpPoints(step);
@@ -43,7 +43,7 @@ function lost(
     games,
     wins: level - 1,
     reason,
-    penalty: reason === "defeat" ? value : Math.round(value / 2),
+    penalty: value,
   };
 }
 
@@ -56,7 +56,7 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
   const runStart = now - 3 * DAY;
 
   const inventory = [
-    // Niveau 4, surexposé : la prochaine partie d'affilée le fait supprimer.
+    // Niveau 4, fatigué : la prochaine partie d'affilée le fait supprimer.
     { ...plain(a), quantity: 2, wins: 3, games: 5, boredom: 0, streak: 3, overexposure: 4 },
     { ...plain(b), quantity: 1, wins: 1, games: 3, boredom: 2, streak: 0, overexposure: 0 },
     // Presque à bout d'ennui : il fuit s'il n'est pas joué à la prochaine partie.

@@ -18,7 +18,7 @@ type InventoryChampion = Champion & {
   games: number; // parties jouées avec lui depuis son arrivée
   boredom: number; // ennui de 0 à MAX_BOREDOM : +1 par game sans le jouer
   streak: number; // parties jouées d'affilée avec lui, 0 dès qu'un autre est joué
-  overexposure: number; // surexposition de 0 à MAX_OVEREXPOSURE
+  overexposure: number; // fatigue de 0 à MAX_OVEREXPOSURE
   addedAt: number; // arrivée dans l'équipe (timestamp)
   syncedAt: number; // fin de la dernière partie prise en compte (timestamp)
 };
@@ -83,7 +83,7 @@ async function fetchChampions(signal?: AbortSignal): Promise<Champion[]> {
 const MAX_INVENTORY_SIZE = 6;
 // À ce niveau d'ennui, le champion s'enfuit de l'équipe.
 const MAX_BOREDOM = 6;
-// Surexposition : +2 à chaque partie jouée d'affilée avec le champion (à partir de la 2e), −1 à
+// Fatigue : +2 à chaque partie jouée d'affilée avec le champion (à partir de la 2e), −1 à
 // chaque partie jouée avec un autre. Au-delà de MAX_OVEREXPOSURE, le champion est supprimé.
 const MAX_OVEREXPOSURE = 6;
 const OVEREXPOSURE_GAIN = 2;
@@ -96,16 +96,18 @@ const overexposureAtRisk = (overexposure: number) =>
 const levelOf = (champion: { wins: number }) => 1 + champion.wins;
 
 // ---------- Points de run ----------
-// Victoire +10, défaite -10. Les montées de niveau rapportent de moins en moins (6, 5, 4, 3 puis
-// 2 points) : monter un seul champion très haut rapporte peu. À chaque victoire, le bonus d'équipe
+// Victoire +10, défaite -10. Chaque montée de niveau rapporte un peu plus que la précédente
+// (croissance exponentielle douce, ×1,25 par niveau : 5, 6, 8, 10, 12, 15, 19…). À chaque victoire, le bonus d'équipe
 // dépend du nombre de champions montés (niveau 2 ou plus) et grandit plus vite que ce nombre
 // (1, 3, 6, 10, 15, 21) : faire tourner l'équipe rapporte bien plus que jouer un ou deux champions.
-// Perdre un champion sur une défaite coûte la totalité des points que ses niveaux ont rapportés ;
-// le perdre autrement (fuite, surexposition, suppression) en coûte la moitié. Le score ne
-// descend jamais sous 0.
+// Un champion qui sort de l'équipe (défaite, fuite, fatigue, suppression) fait perdre tous les
+// points que ses niveaux ont rapportés. Le score ne descend jamais sous 0.
 const WIN_POINTS = 10;
 const LOSS_POINTS = 10;
-const levelUpPoints = (level: number) => (level < 2 ? 0 : Math.max(2, 8 - level));
+const LEVEL_BASE_POINTS = 5; // points du passage au niveau 2
+const LEVEL_GROWTH = 1.25; // chaque niveau suivant rapporte 25 % de plus
+const levelUpPoints = (level: number) =>
+  level < 2 ? 0 : Math.round(LEVEL_BASE_POINTS * LEVEL_GROWTH ** (level - 2));
 const teamBonusPoints = (leveledChampions: number) =>
   (leveledChampions * (leveledChampions + 1)) / 2;
 const championValue = (level: number) => {
@@ -113,8 +115,7 @@ const championValue = (level: number) => {
   for (let step = 2; step <= level; step += 1) total += levelUpPoints(step);
   return total;
 };
-const lossPenalty = (level: number, reason?: string) =>
-  reason === "defeat" ? championValue(level) : Math.round(championValue(level) / 2);
+const lossPenalty = (level: number) => championValue(level);
 
 const signed = (value: number) => `${value < 0 ? "−" : "+"}${Math.abs(value)}`;
 const formatGames = (value: number) => `${value} partie${value > 1 ? "s" : ""}`;
@@ -347,10 +348,10 @@ function ChampionCard({
                 progress.streak > 0 && overexposureAtRisk(progress.overexposure) ? "high" : ""
               }`}
               role="img"
-              aria-label={`Surexposition ${progress.overexposure} sur ${MAX_OVEREXPOSURE}`}
-              title={`Surexposition ${progress.overexposure}/${MAX_OVEREXPOSURE} : +${OVEREXPOSURE_GAIN} par game jouée avec lui d'affilée (dès la 2e), −${OVEREXPOSURE_DECAY} par game avec un autre champion. Au-delà de ${MAX_OVEREXPOSURE} : supprimé`}
+              aria-label={`Fatigue ${progress.overexposure} sur ${MAX_OVEREXPOSURE}`}
+              title={`Fatigue ${progress.overexposure}/${MAX_OVEREXPOSURE} : +${OVEREXPOSURE_GAIN} par game jouée avec lui d'affilée (dès la 2e), −${OVEREXPOSURE_DECAY} par game avec un autre champion. Au-delà de ${MAX_OVEREXPOSURE} : supprimé`}
             >
-              <em>Surexpo</em>
+              <em>Fatigue</em>
               {Array.from({ length: MAX_OVEREXPOSURE }, (_, step) => (
                 <i key={step} className={step < progress.overexposure ? "on" : ""} />
               ))}
@@ -2457,7 +2458,7 @@ function toLost(
     games: champion.games,
     wins: champion.wins,
     reason,
-    penalty: lossPenalty(levelOf(champion), reason),
+    penalty: lossPenalty(levelOf(champion)),
   };
 }
 type CurrentRun = {
@@ -2552,7 +2553,7 @@ function LostList({ lost, finished }: { lost: LostChampion[]; finished: boolean 
           </div>
           <em>
             {champion.reason === "fled" ? "S'est enfui · " : ""}
-            {champion.reason === "overexposed" ? "Surexposé · " : ""}
+            {champion.reason === "overexposed" ? "Fatigué · " : ""}
             {champion.reason === "defeat" ? "Défaite · " : ""}
             {finished && index === lost.length - 1 ? "Dernier champion · " : ""}
             {formatDateTime(champion.lostAt)}
@@ -2815,9 +2816,8 @@ function RunLogPage({
             . Fais tourner ton équipe : plusieurs champions montés rapportent bien plus qu'un seul.
           </li>
           <li>
-            <b>Champion perdu sur une défaite</b> : la totalité des points que ses niveaux ont
-            rapportés. <b>Fuite, surexposition ou suppression</b> : la moitié. Un niveau 1 ne coûte
-            rien.
+            <b>Champion qui sort de l'équipe</b> (défaite, fuite, fatigue ou suppression) : tu
+            perds tous les points que ses niveaux ont rapportés. Un niveau 1 ne coûte rien.
           </li>
           <li>
             Seules comptent les parties jouées avec un champion de ton inventaire : les autres sont
@@ -3038,7 +3038,7 @@ function applyMatches(
           points.levelUps += levelUpPoints(levelOf(champion));
         }
         champion.boredom = 0; // il a rejoué : l'ennui retombe
-        // Dès la 2e partie d'affilée, la surexposition monte.
+        // Dès la 2e partie d'affilée, la fatigue monte.
         if (champion.streak > 0) champion.overexposure += OVEREXPOSURE_GAIN;
         champion.streak += 1;
       } else {
@@ -3052,7 +3052,7 @@ function applyMatches(
     else points.losses += LOSS_POINTS;
 
     // Défaite : le champion joué est perdu. Victoire qui fait dépasser MAX_OVEREXPOSURE : il est
-    // supprimé pour surexposition. Les autres s'ennuient comme d'habitude.
+    // supprimé pour fatigue. Les autres s'ennuient comme d'habitude.
     const played = eligible.filter((champion) => normalize(champion.id) === playedKey);
     const defeated = match.win ? [] : played;
     const overexposed = match.win
@@ -3066,11 +3066,8 @@ function applyMatches(
         fled.push({ champion, at: match.playedAt, reason: "overexposed" }),
       );
       leaving.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "fled" }));
-      // Défaite : toute la valeur du champion ; fuite ou surexposition : la moitié.
-      defeated.forEach((champion) => {
-        points.lost += lossPenalty(levelOf(champion), "defeat");
-      });
-      [...overexposed, ...leaving].forEach((champion) => {
+      // Chaque champion qui sort coûte toute sa valeur, quelle que soit la raison.
+      removed.forEach((champion) => {
         points.lost += lossPenalty(levelOf(champion));
       });
       team = team.filter((champion) => !removed.includes(champion));
@@ -3119,7 +3116,7 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
         reason === "defeat"
           ? `${champion.name} a perdu la game et quitte l'équipe.`
           : reason === "overexposed"
-            ? `${champion.name} a dépassé ${MAX_OVEREXPOSURE} de surexposition : supprimé.`
+            ? `${champion.name} a dépassé ${MAX_OVEREXPOSURE} de fatigue : supprimé.`
             : `Votre champion ${champion.name} s'est enfui car il s'est senti délaissé.`,
     }),
   );
@@ -3156,7 +3153,7 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
     .forEach((champion) =>
       lines.push({
         kind: "info",
-        text: `${champion.name} est surexposé (${champion.overexposure}/${MAX_OVEREXPOSURE}) : joue un autre champion, sinon une victoire de plus avec lui le supprime.`,
+        text: `${champion.name} est fatigué (${champion.overexposure}/${MAX_OVEREXPOSURE}) : joue un autre champion, sinon une victoire de plus avec lui le supprime.`,
       }),
     );
   if (outcome.possiblyMissed) {
@@ -3300,8 +3297,8 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                 : "Un champion s'est enfui"
               : fled.every((item) => item.reason === "overexposed")
                 ? plural
-                  ? "Des champions sont surexposés"
-                  : "Un champion est surexposé"
+                  ? "Des champions sont fatigués"
+                  : "Un champion est fatigué"
                 : "Des champions ont quitté l'équipe"}
         </h2>
         <ul className="fled-list">
@@ -3314,13 +3311,13 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                   {reason === "defeat"
                     ? "Défaite sur la game : votre champion est perdu."
                     : reason === "overexposed"
-                      ? `Surexposition au-delà de ${MAX_OVEREXPOSURE} : votre champion est supprimé.`
+                      ? `Fatigue au-delà de ${MAX_OVEREXPOSURE} : votre champion est supprimé.`
                       : "Votre champion s'est enfui car il s'est senti délaissé."}
                 </p>
                 <em>
                   Niv. {levelOf(champion)} · {champion.games} partie{champion.games > 1 ? "s" : ""}
-                  {lossPenalty(levelOf(champion), reason) > 0 &&
-                    ` · ${signed(-lossPenalty(levelOf(champion), reason))} points`}
+                  {lossPenalty(levelOf(champion)) > 0 &&
+                    ` · ${signed(-lossPenalty(levelOf(champion)))} points`}
                 </em>
               </div>
             </li>
@@ -4059,7 +4056,7 @@ export default function App({ account }: { account: Account }) {
                     <Icon name="close" size={16} />
                   </span>
                   <div>
-                    <strong>Surexposition</strong>
+                    <strong>Fatigue</strong>
                     <p>
                       +{OVEREXPOSURE_GAIN}/game d'affilée (dès la 2e), −{OVEREXPOSURE_DECAY}/game
                       avec un autre · au-delà de {MAX_OVEREXPOSURE} : supprimé
