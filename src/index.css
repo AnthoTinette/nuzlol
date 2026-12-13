@@ -3681,6 +3681,20 @@ body.wheel-result-open #root {
   border-bottom: 1px solid var(--line);
 }
 
+/* Run commencée avant le suivi partie par partie : proposition de reconstituer la courbe. */
+.dashboard-reconstruct {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px dashed var(--line);
+  color: #555650;
+  font-size: 12px;
+}
+
 .timeline-tools {
   display: flex;
   align-items: center;

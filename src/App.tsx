@@ -2198,6 +2198,207 @@ async function fetchHistory(
   };
 }
 
+// Reconstitution de la courbe : toutes les parties depuis `since`, page par page (20 à la fois),
+// sans timeline. Attend et réessaie quand Riot limite le débit.
+const RECONSTRUCT_MAX_PAGES = 25;
+async function fetchPage(
+  url: string,
+  signal: AbortSignal,
+): Promise<HistoryResult & { idCount?: number }> {
+  for (let attempt = 0; ; attempt += 1) {
+    const response = await fetch(url, { signal }).catch((error) => {
+      if (error instanceof DOMException && error.name === "AbortError") throw error;
+      throw new HistoryError("network");
+    });
+    if (response.ok) return response.json();
+    const body = await response.json().catch(() => ({}));
+    if (body.error === "rate_limited" && attempt < 6) {
+      const wait = Math.min(Math.max(Number(body.retryAfter) || 10, 1), 120);
+      await new Promise((resolve) => window.setTimeout(resolve, wait * 1000));
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      continue;
+    }
+    throw new HistoryError(body.error ?? "upstream_error", body.retryAfter);
+  }
+}
+async function fetchAllMatchesSince(
+  riotId: string,
+  region: string,
+  since: number,
+  puuid: string | undefined,
+  signal: AbortSignal,
+  onProgress: (found: number) => void,
+): Promise<MatchSummary[]> {
+  if (!RIOT_PROXY_URL) throw new HistoryError("not_configured");
+  const all = new Map<string, MatchSummary>();
+  let knownPuuid = puuid;
+  for (let page = 0; page < RECONSTRUCT_MAX_PAGES; page += 1) {
+    const query = new URLSearchParams({
+      riotId,
+      region,
+      count: "20",
+      since: String(since),
+      start: String(page * 20),
+      lite: "1",
+    });
+    if (knownPuuid) query.set("puuid", knownPuuid);
+    const data = await fetchPage(`${RIOT_PROXY_URL}?${query}`, signal);
+    // Un Worker pas encore mis à jour ignore `start` : il renverrait toujours la même page.
+    if (data.idCount === undefined) throw new HistoryError("worker_outdated");
+    knownPuuid = data.puuid ?? knownPuuid;
+    for (const match of data.matches) all.set(match.id, match);
+    onProgress([...all.values()].filter(isCounted).length);
+    if (data.idCount < 20) break;
+  }
+  return [...all.values()].filter(isCounted).sort((a, b) => a.playedAt - b.playedAt);
+}
+
+// Rejoue les parties de la run pour retrouver le score après chacune, à partir de ce qu'on sait :
+// qui était dans l'équipe et quand (arrivées, pertes), et le résultat de chaque partie. Les
+// niveaux, bonus d'équipe et pénalités sont recalculés ; le total est ensuite recalé sur le score
+// réellement acquis, pour que la suite de la courbe reste exacte. Null si rien n'est retrouvé.
+function reconstructCurve(
+  current: CurrentRun,
+  inventory: InventoryChampion[],
+  matches: MatchSummary[],
+  substituteIds: Set<string>,
+): ScorePoint[] | null {
+  // Pas encore de courbe du tout (aucune synchro depuis le suivi) : tout le score est « legacy ».
+  const curve =
+    current.curve ??
+    ((current.points ?? 0) > 0
+      ? [{ at: Date.now(), points: current.points, delta: 0, legacy: true }]
+      : []);
+  const legacyIndex = curve.findIndex((point) => point.legacy);
+  if (legacyIndex < 0) return null;
+  const legacy = curve[legacyIndex];
+  const start = current.startedAt ?? Math.min(...inventory.map((champion) => champion.addedAt));
+  if (!Number.isFinite(start)) return null;
+  // Parties d'avant le suivi : après le début de la run, avant le premier point réel.
+  const until = curve[legacyIndex + 1]?.at ?? legacy.at;
+  const games = matches.filter(
+    (match) => !match.remake && match.playedAt > start && match.playedAt < until,
+  );
+
+  type Member = {
+    id: string;
+    name: string;
+    addedAt: number;
+    lostAt?: number;
+    reason?: LostChampion["reason"];
+    penalty?: number;
+    wins: number;
+  };
+  const members: Member[] = [
+    ...inventory.map((champion) => ({
+      id: champion.id,
+      name: champion.name,
+      addedAt: champion.addedAt,
+      wins: 0,
+    })),
+    ...current.lost.map((champion) => ({
+      id: champion.id,
+      name: champion.name,
+      addedAt: champion.addedAt ?? start,
+      lostAt: champion.lostAt,
+      reason: champion.reason,
+      penalty: champion.penalty,
+      wins: 0,
+    })),
+  ];
+  const presentAt = (member: Member, at: number) =>
+    member.addedAt <= at && (member.lostAt === undefined || at <= member.lostAt);
+
+  const raw: ScorePoint[] = [];
+  let running = 0;
+  const push = (point: Omit<ScorePoint, "points">) => {
+    running = Math.max(0, running + point.delta);
+    raw.push({ ...point, points: running, reconstructed: true });
+  };
+  // Retraits manuels, sans partie : un point à leur date.
+  const manual = members.filter(
+    (member) => member.reason === "removed" && member.lostAt! > start && member.lostAt! < until,
+  );
+  const events: { at: number; match?: MatchSummary; member?: Member }[] = [
+    ...games.map((match) => ({ at: match.playedAt, match })),
+    ...manual.map((member) => ({ at: member.lostAt!, member })),
+  ].sort((a, b) => a.at - b.at);
+
+  for (const event of events) {
+    if (event.member) {
+      const member = event.member;
+      push({
+        at: event.at,
+        delta: -(member.penalty ?? lossPenalty(1 + member.wins)),
+        label: `${member.name} retiré de l'équipe`,
+      });
+      continue;
+    }
+    const match = event.match!;
+    const team = members.filter((member) => presentAt(member, match.playedAt));
+    const played = team.find((member) => normalize(member.id) === normalize(match.championName));
+    const substitute = !played && substituteIds.has(match.id) && team.length > 0;
+    if (!played && !substitute) continue;
+    // Partis à la fin de cette partie (défaite, ennui, épuisement).
+    const leaving = team.filter(
+      (member) => member.lostAt === match.playedAt && member.reason !== "removed",
+    );
+    const valueOf = (member: Member) => member.penalty ?? lossPenalty(1 + member.wins);
+    if (played && played.reason === "exhausted" && played.lostAt === match.playedAt) {
+      push({
+        at: match.playedAt,
+        delta: -valueOf(played),
+        champion: played.name,
+        result: "exhausted",
+      });
+      continue;
+    }
+    let delta = 0;
+    if (match.win) {
+      delta += WIN_POINTS;
+      if (played) {
+        delta += levelUpPoints(1 + played.wins);
+        played.wins += 1;
+      }
+    } else {
+      delta -= LOSS_POINTS;
+    }
+    const defeated = !match.win && played ? [played] : [];
+    const out = [...new Set([...defeated, ...leaving])];
+    for (const member of out) delta -= valueOf(member);
+    if (match.win && !substitute) {
+      const remaining = team.filter((member) => !out.includes(member));
+      delta += teamBonusPoints(remaining.filter((member) => 1 + member.wins >= 2).length);
+    }
+    push({
+      at: match.playedAt,
+      delta,
+      champion: played?.name ?? match.championName,
+      result: match.win ? "win" : "loss",
+      ...(substitute ? { substitute: true } : {}),
+    });
+  }
+  if (!raw.length) return null;
+
+  // Recalage : on garde la forme de la courbe, mais elle doit finir sur le score réellement acquis.
+  const target = legacy.points;
+  const end = raw[raw.length - 1].points;
+  const scale = end > 0 ? target / end : 1;
+  let previous = 0;
+  const fitted = raw.map((point, index) => {
+    const points =
+      index === raw.length - 1
+        ? target
+        : end > 0
+          ? Math.max(0, Math.round(point.points * scale))
+          : Math.round((target * (index + 1)) / raw.length);
+    const fittedPoint = { ...point, points, delta: points - previous };
+    previous = points;
+    return fittedPoint;
+  });
+  return [...curve.slice(0, legacyIndex), ...fitted, ...curve.slice(legacyIndex + 1)];
+}
+
 function historyErrorMessage(error: unknown) {
   const code = error instanceof HistoryError ? error.code : "upstream_error";
   switch (code) {
@@ -2211,6 +2412,8 @@ function historyErrorMessage(error: unknown) {
       const seconds = error instanceof HistoryError ? error.retryAfter : undefined;
       return `Trop de requêtes vers Riot, réessaie dans ${seconds ?? 10} secondes.`;
     }
+    case "worker_outdated":
+      return "Le Worker Riot n'est pas à jour : redéploie-le (npx wrangler deploy) pour reconstituer la courbe.";
     case "server_not_configured":
       return "Le secret RIOT_API_KEY n'est pas configuré côté serveur.";
     case "forbidden_origin":
@@ -2587,6 +2790,7 @@ type ScorePoint = {
   substitute?: boolean;
   label?: string; // point hors partie (retrait manuel…)
   legacy?: boolean; // score acquis avant le suivi partie par partie
+  reconstructed?: boolean; // retrouvé après coup depuis l'historique Riot (score approximatif)
 };
 
 function addCurvePoints(current: CurrentRun, steps: ScoreStep[]): ScorePoint[] {
@@ -3025,6 +3229,7 @@ type ChartPoint = {
   title: string;
   game?: number; // numéro de la partie comptée
   substitute?: boolean;
+  reconstructed?: boolean;
 };
 
 function buildChartPoints(startedAt: number | null, curve: ScorePoint[], score: number) {
@@ -3373,6 +3578,25 @@ function RunScoreChart({
   const hovered = tip !== null && tip <= last ? points[tip] : null;
   const hoveredEvents = tip !== null ? (eventsAt.get(tip) ?? []) : [];
   const tipWidth = 210;
+  // Détail à côté du point (à droite, ou à gauche s'il sort de la vue) : les portraits de la
+  // partie sont empilés au-dessus et en dessous du point, l'infobulle ne les recouvre donc pas.
+  const tipStyle = (() => {
+    if (tip === null || !hovered) return {};
+    const x = xOf(tip);
+    const y = clampY(yOf(hovered.points));
+    const hasMarks = marks.some((mark) => mark.index === tip);
+    const offset = (hasMarks ? (CHART_ICON * CHART_ICON_HOVER) / 2 : 0) + 12;
+    const element = viewport.current;
+    const viewRight = element ? element.scrollLeft + element.clientWidth : contentWidth;
+    const right = x + offset + tipWidth <= Math.min(viewRight, contentWidth) - 4;
+    const left = right ? x + offset : Math.max(x - offset - tipWidth, 4);
+    // Calée sur le point : vers le bas si le point est haut, vers le haut s'il est bas.
+    const vertical =
+      y > CHART_PAD_TOP + chartHeight / 2
+        ? { bottom: Math.max(totalHeight - y - 12, CHART_AXIS) }
+        : { top: Math.max(y - 12, 0) };
+    return { left, width: tipWidth, ...vertical };
+  })();
 
   return (
     <>
@@ -3552,14 +3776,7 @@ function RunScoreChart({
             {hovered && tip !== null && (
               <div
                 className="score-chart-tip"
-                style={{
-                  left: Math.min(Math.max(xOf(tip) - tipWidth / 2, 4), contentWidth - tipWidth - 4),
-                  width: tipWidth,
-                  // Au-dessus du point s'il est bas, en dessous s'il est haut.
-                  ...(clampY(yOf(hovered.points)) > CHART_PAD_TOP + chartHeight / 2
-                    ? { bottom: totalHeight - clampY(yOf(hovered.points)) + 14 }
-                    : { top: clampY(yOf(hovered.points)) + 14 }),
-                }}
+                style={tipStyle}
                 aria-hidden="true"
               >
                 <strong>{hovered.title}</strong>
@@ -3570,6 +3787,7 @@ function RunScoreChart({
                   </span>
                 )}
                 {reachedAt.has(tip) && <span>Palier de {reachedAt.get(tip)} atteint</span>}
+                {hovered.reconstructed && <em>Score reconstitué, approximatif</em>}
                 {hoveredEvents.map((event) => (
                   <span
                     key={`${event.kind}-${event.champion.id}-${event.at}`}
@@ -3771,6 +3989,8 @@ function DashboardPage({
   myKey,
   historyVersion,
   onNavigate,
+  reconstruct,
+  onReconstruct,
 }: {
   run: RunState;
   log: RunLog;
@@ -3779,6 +3999,11 @@ function DashboardPage({
   myKey: string | null;
   historyVersion: number;
   onNavigate: (page: "draw" | "history" | "ranking" | "runs" | "inventory" | "wheel") => void;
+  reconstruct:
+    | { status: "running"; found: number }
+    | { status: "done" | "error"; message: string }
+    | null;
+  onReconstruct: () => void;
 }) {
   const { current, history } = log;
   const timeline = run.started ? buildTimeline(current, inventory) : [];
@@ -3803,6 +4028,10 @@ function DashboardPage({
   const playable = playableIds(inventory);
   const arrivals = timeline.filter((event) => event.kind !== "loss").length;
   const [rulesOpen, setRulesOpen] = useState(false);
+  // Score acquis avant le suivi partie par partie : la courbe peut être reconstituée.
+  const hasLegacyScore = current.curve
+    ? current.curve.some((point) => point.legacy)
+    : (current.points ?? 0) > 0;
 
   return (
     <section className="history-page dashboard-page page-enter">
@@ -3858,6 +4087,26 @@ function DashboardPage({
             {current.lost.length} perte{current.lost.length > 1 ? "s" : ""}
           </span>
         </p>
+        {run.started && (hasLegacyScore || reconstruct) && (
+          <div className="dashboard-reconstruct" role="status">
+            <span>
+              {reconstruct?.status === "running"
+                ? `Récupération des parties auprès de Riot… ${reconstruct.found} trouvée${reconstruct.found > 1 ? "s" : ""}`
+                : reconstruct
+                  ? reconstruct.message
+                  : "Les parties jouées avant le suivi partie par partie sont regroupées en un seul trait."}
+            </span>
+            {hasLegacyScore && (
+              <button
+                className="secondary-button"
+                onClick={onReconstruct}
+                disabled={reconstruct?.status === "running"}
+              >
+                Reconstituer depuis l'historique Riot
+              </button>
+            )}
+          </div>
+        )}
         {timeline.length === 0 ? (
           <p className="runlog-empty">Rien pour l'instant : le graphique démarre avec le starter.</p>
         ) : (
@@ -5184,6 +5433,75 @@ export default function App({ account }: { account: Account }) {
     setWheelVersion((version) => version + 1);
   }
 
+  // Tableau de bord : retrouve le score partie par partie d'une run commencée avant le suivi
+  // (point « legacy »), en rejouant toutes ses parties redemandées à Riot.
+  const [reconstruct, setReconstruct] = useState<
+    { status: "running"; found: number } | { status: "done" | "error"; message: string } | null
+  >(null);
+  async function reconstructRunCurve() {
+    if (reconstruct?.status === "running") return;
+    const account = riotId.trim();
+    const startedAt = latest.current.runLog.current.startedAt;
+    if (!account.includes("#") || !startedAt) {
+      setReconstruct({
+        status: "error",
+        message: !startedAt
+          ? "Date de début de la run inconnue : impossible de retrouver ses parties."
+          : "Saisis ton Riot ID complet dans la barre du haut.",
+      });
+      return;
+    }
+    const controller = new AbortController();
+    setReconstruct({ status: "running", found: 0 });
+    try {
+      const matches = await fetchAllMatchesSince(
+        account,
+        region,
+        startedAt,
+        loadStoredHistory().result?.puuid,
+        controller.signal,
+        (found) => setReconstruct({ status: "running", found }),
+      );
+      const { runLog: log, inventory: team } = latest.current;
+      const curve = reconstructCurve(log.current, team, matches, new Set(loadSubstituteMatches()));
+      if (!curve) {
+        setReconstruct({
+          status: "error",
+          message: `Aucune partie de la run retrouvée parmi les ${matches.length} parties récupérées.`,
+        });
+        return;
+      }
+      const count = curve.filter((point) => point.reconstructed && point.result).length;
+      // Paliers franchis pendant ces parties : datés à la première partie qui les atteint.
+      const known = new Set((log.current.milestones ?? []).map((milestone) => milestone.points));
+      const dated: Milestone[] = [];
+      for (const point of curve) {
+        if (!point.reconstructed) continue;
+        for (let value = POINTS_MILESTONE; value <= point.points; value += POINTS_MILESTONE) {
+          if (known.has(value)) continue;
+          known.add(value);
+          dated.push({ points: value, at: point.at });
+        }
+      }
+      setRunLog((current) => ({
+        ...current,
+        current: {
+          ...current.current,
+          curve,
+          milestones: [...(current.current.milestones ?? []), ...dated].sort(
+            (first, second) => first.points - second.points,
+          ),
+        },
+      }));
+      setReconstruct({
+        status: "done",
+        message: `${count} partie${count > 1 ? "s" : ""} reconstituée${count > 1 ? "s" : ""}.`,
+      });
+    } catch (error) {
+      setReconstruct({ status: "error", message: historyErrorMessage(error) });
+    }
+  }
+
   // Bouton « Synchroniser » de la barre du haut : récupère les dernières parties, met à jour
   // l'historique, la roue et, si une run est en cours, niveaux, ennui et points de l'équipe.
   async function syncInventory() {
@@ -5750,6 +6068,8 @@ export default function App({ account }: { account: Account }) {
           myKey={myPlayerKey}
           historyVersion={historyVersion}
           onNavigate={setPage}
+          reconstruct={reconstruct}
+          onReconstruct={reconstructRunCurve}
         />
       ) : page === "runs" ? (
         <RunLogPage

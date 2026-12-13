@@ -7,6 +7,8 @@
 //   Facultatifs, pour économiser le quota Riot :
 //   &since=<timestamp ms>  -> seulement les parties commencées après (synchro incrémentale)
 //   &puuid=<puuid>         -> PUUID déjà connu du compte : évite la requête Account-V1
+//   &start=<n>             -> saute les n parties les plus récentes (pagination, reconstitution)
+//   &lite=1                -> sans la timeline (pas de victimes) : deux fois moins de requêtes
 //   La réponse contient le puuid, que le site garde pour les synchros suivantes.
 //
 // Classement des joueurs (facultatif) :
@@ -460,10 +462,12 @@ export default {
     const sinceMs = Number(params.get("since"));
     const startTime =
       Number.isFinite(sinceMs) && sinceMs > 0 ? Math.floor(sinceMs / 1000) : null;
+    const start = Math.min(Math.max(parseInt(params.get("start") ?? "0", 10) || 0, 0), 980);
+    const lite = params.get("lite") === "1";
     const knownPuuid = params.get("puuid") ?? "";
     if (knownPuuid && !/^[\w-]{20,100}$/.test(knownPuuid)) return json({ error: "bad_request" }, 400);
 
-    const cacheKey = `${region}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}:${count}:${startTime ?? ""}:${knownPuuid}`;
+    const cacheKey = `${region}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}:${count}:${startTime ?? ""}:${knownPuuid}:${start}:${lite ? 1 : 0}`;
     const hit = getCached(cacheKey);
     if (hit) return json(hit);
 
@@ -478,7 +482,7 @@ export default {
         );
       const listIds = (puuid) =>
         riot(
-          `https://${routing}.api.riotgames.com/lol/match/v5/matches/by-puuid/${puuid}/ids?start=0&count=${count}${
+          `https://${routing}.api.riotgames.com/lol/match/v5/matches/by-puuid/${puuid}/ids?start=${start}&count=${count}${
             startTime ? `&startTime=${startTime}` : ""
           }`,
           env.RIOT_API_KEY,
@@ -519,7 +523,7 @@ export default {
             // elle est introuvable, la partie reste affichée sans.
             const me = match.info?.participants?.find((participant) => participant.puuid === account.puuid);
             const needsTimeline =
-              me && !me.gameEndedInEarlySurrender && COUNTED_QUEUES.has(match.info.queueId);
+              !lite && me && !me.gameEndedInEarlySurrender && COUNTED_QUEUES.has(match.info.queueId);
             let timeline = null;
             if (needsTimeline) {
               riotCalls += 1;
@@ -533,7 +537,8 @@ export default {
               }
             }
             const summary = summarize(match, account.puuid, timeline);
-            if (summary) setMatchCached(id, account.puuid, summary);
+            // Sans timeline, le résumé est incomplet : on ne le garde pas pour les synchros normales.
+            if (summary && !lite) setMatchCached(id, account.puuid, summary);
             return summary;
           }),
         );
@@ -546,6 +551,8 @@ export default {
         tagLine: account.tagLine,
         puuid: account.puuid,
         matches,
+        // Parties listées par Riot (toutes files) : moins que `count`, il n'y en a plus d'autres.
+        idCount: ids.length,
       };
       setCached(cacheKey, result);
       return json(result);
