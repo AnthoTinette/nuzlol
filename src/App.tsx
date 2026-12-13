@@ -5087,6 +5087,28 @@ function mergeDex(dex: Dex, captures: { id: string; at: number }[]): Dex | null 
   return next;
 }
 
+// Illustration verticale du champion (écran de chargement), au format d'une carte.
+const loadingUrl = (id: string) => `${DDRAGON}/cdn/img/champion/loading/${id}_0.jpg`;
+
+// Survol d'une carte : elle s'incline vers le curseur et un reflet suit la souris.
+function tiltCard(event: React.PointerEvent<HTMLElement>) {
+  if (event.pointerType !== "mouse") return;
+  const card = event.currentTarget;
+  const rect = card.getBoundingClientRect();
+  const x = (event.clientX - rect.left) / rect.width;
+  const y = (event.clientY - rect.top) / rect.height;
+  card.style.setProperty("--tilt-x", `${((0.5 - y) * 30).toFixed(2)}deg`);
+  card.style.setProperty("--tilt-y", `${((x - 0.5) * 30).toFixed(2)}deg`);
+  card.style.setProperty("--shine-x", `${(x * 100).toFixed(1)}%`);
+  card.style.setProperty("--shine-y", `${(y * 100).toFixed(1)}%`);
+}
+function resetTilt(event: React.PointerEvent<HTMLElement>) {
+  const card = event.currentTarget;
+  for (const name of ["--tilt-x", "--tilt-y", "--shine-x", "--shine-y"]) {
+    card.style.removeProperty(name);
+  }
+}
+
 const formatDexDate = (timestamp: number) =>
   new Date(timestamp).toLocaleDateString("fr-FR", {
     day: "numeric",
@@ -5187,15 +5209,28 @@ function LolDexPage({
                     ? `${champion.name} · capturé ${count > 1 ? `${count} fois, la première le` : "le"} ${formatDexDate(entry.firstAt)}`
                     : `${champion.name} · jamais capturé`
                 }
+                onPointerMove={tiltCard}
+                onPointerLeave={resetTilt}
               >
-                <div className="lodex-portrait">
-                  <img src={imageUrl(champion.id)} alt="" loading="lazy" draggable={false} />
-                  <span className="lodex-number">#{String(number).padStart(3, "0")}</span>
-                  {inTeam.has(champion.id) && <span className="lodex-badge">Dans l'équipe</span>}
-                  {count > 1 && <span className="lodex-count">×{count}</span>}
+                {/* Carte à collectionner : illustration verticale, cadre, plaque du nom. */}
+                <div className="lodex-card">
+                  <div className="lodex-art">
+                    <img src={loadingUrl(champion.id)} alt="" loading="lazy" draggable={false} />
+                    {inTeam.has(champion.id) && <span className="lodex-badge">Dans l'équipe</span>}
+                    {count > 1 && <span className="lodex-count">×{count}</span>}
+                  </div>
+                  <div className="lodex-plate">
+                    <strong>{champion.name}</strong>
+                    <span>{entry ? `Capturé le ${formatDexDate(entry.firstAt)}` : "Non capturé"}</span>
+                  </div>
+                  <footer>
+                    <span>LoLdex</span>
+                    <span>
+                      {number} / {catalog.length}
+                    </span>
+                  </footer>
+                  <i className="lodex-shine" aria-hidden="true" />
                 </div>
-                <strong>{champion.name}</strong>
-                <span>{entry ? `Capturé le ${formatDexDate(entry.firstAt)}` : "Non capturé"}</span>
               </li>
             );
           })}
