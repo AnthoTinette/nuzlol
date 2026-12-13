@@ -4074,7 +4074,7 @@ body.wheel-result-open #root {
   font-weight: 700;
 }
 
-.dashboard-ranking li {
+.dashboard-ranking > li {
   display: grid;
   grid-template-columns: 28px minmax(0, 1fr) auto;
   align-items: center;
@@ -4085,24 +4085,117 @@ body.wheel-result-open #root {
   font-size: 13px;
 }
 
-.dashboard-ranking li.me {
+/* Équipe du joueur : bulle sous la ligne, au survol ou au focus. */
+.dashboard-ranking > li {
+  position: relative;
+  outline: none;
+}
+
+.dashboard-ranking > li:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+.dashboard-ranking-team {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 5;
+  padding: 8px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  box-shadow: 0 6px 18px rgba(22, 28, 27, 0.12);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-4px);
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease,
+    visibility 0s linear 120ms;
+  pointer-events: none;
+}
+
+.dashboard-ranking > li:hover .dashboard-ranking-team,
+.dashboard-ranking > li:focus-visible .dashboard-ranking-team {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+
+.dashboard-ranking-team ul {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dashboard-ranking-team li {
+  position: relative;
+  width: 36px;
+  height: 36px;
+}
+
+.dashboard-ranking-team img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+  border: 1px solid var(--line);
+}
+
+.dashboard-ranking-team li b,
+.dashboard-ranking-team li em {
+  position: absolute;
+  padding: 0 3px;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: inherit;
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 13px;
+}
+
+.dashboard-ranking-team li b {
+  right: -2px;
+  bottom: -2px;
+}
+
+.dashboard-ranking-team li em {
+  top: -2px;
+  left: -2px;
+  background: var(--red);
+}
+
+.dashboard-ranking-team p {
+  margin: 0;
+  color: #82827d;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.dashboard-ranking > li.me {
   border-color: #547e73;
   background: rgba(84, 126, 115, 0.1);
 }
 
-.dashboard-ranking b {
+.dashboard-ranking > li > b {
   color: #82827d;
   font-family: "Manrope", sans-serif;
   text-align: center;
 }
 
-.dashboard-ranking span {
+.dashboard-ranking > li > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.dashboard-ranking small {
+.dashboard-ranking > li > span small {
   color: #82827d;
   font-size: 11px;
 }

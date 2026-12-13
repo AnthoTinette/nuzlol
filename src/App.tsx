@@ -2864,6 +2864,29 @@ const emptyCurrentRun = (): CurrentRun => ({
 });
 
 
+// Run commencée avant le suivi partie par partie : le chargement lui donnait une courbe et des
+// paliers vides (valeurs d'une run neuve), si bien que le score déjà acquis n'était plus reconnu.
+// On remet le point « legacy » en tête de courbe, et on retire les paliers datés à tort après
+// coup (déjà dépassés avant le suivi), que la reconstitution saura dater.
+function repairLegacyRun(current: CurrentRun): CurrentRun {
+  const curve = current.curve ?? [];
+  if (curve.some((point) => point.legacy)) return current;
+  const first = curve[0];
+  // Score avant le premier point enregistré : non nul, il a été acquis avant le suivi.
+  const before = first ? first.points - first.delta : (current.points ?? 0);
+  if (before <= 0 || (first && first.points <= 0)) return current;
+  const legacyAt = first ? first.at - 1 : Date.now();
+  const milestones = (current.milestones ?? []).filter(
+    (milestone) => !(milestone.points <= before && milestone.at >= legacyAt),
+  );
+  return {
+    ...current,
+    curve: [{ at: legacyAt, points: before, delta: 0, legacy: true }, ...curve],
+    // Liste vide : absente, pour que les paliers déjà dépassés ne soient pas redatés plus tard.
+    milestones: milestones.length ? milestones : undefined,
+  };
+}
+
 function loadRunLog(): RunLog {
   const empty = { current: emptyCurrentRun(), history: [] };
   try {
@@ -2871,7 +2894,7 @@ function loadRunLog(): RunLog {
     if (!saved) return empty;
     const parsed = JSON.parse(saved);
     return {
-      current: { ...emptyCurrentRun(), ...(parsed.current ?? {}) },
+      current: repairLegacyRun({ ...emptyCurrentRun(), ...(parsed.current ?? {}) }),
       history: Array.isArray(parsed.history) ? parsed.history : [],
     };
   } catch {
@@ -4221,26 +4244,42 @@ function DashboardPage({
             <p className="runlog-empty">Personne n'est encore classé.</p>
           ) : (
             <ol className="dashboard-ranking">
-              {players.slice(0, 5).map((player, index) => (
-                <li key={`${player.region}-${player.gameName}-${player.tagLine}`} className={index === myIndex ? "me" : ""}>
+              {[
+                ...players.slice(0, 5).map((player, index) => ({ player, index })),
+                ...(myIndex >= 5 ? [{ player: players[myIndex], index: myIndex }] : []),
+              ].map(({ player, index }) => (
+                <li
+                  key={`${player.region}-${player.gameName}-${player.tagLine}`}
+                  className={index === myIndex ? "me" : ""}
+                  tabIndex={0}
+                >
                   <b>{index + 1}</b>
                   <span>
                     {player.gameName}
                     <small>#{player.tagLine}</small>
                   </span>
                   <strong>{player.bestScore} pts</strong>
+                  {/* Équipe actuelle du joueur, au survol (ou au focus clavier). */}
+                  <div className="dashboard-ranking-team" role="tooltip">
+                    {player.team && player.team.length > 0 ? (
+                      <ul aria-label={`Équipe de ${player.gameName}`}>
+                        {player.team.map((member) => {
+                          const name = championName(member.id);
+                          return (
+                            <li key={member.id} title={`${name} · niveau ${member.level}`}>
+                              <img src={imageUrl(member.id)} alt={name} loading="lazy" />
+                              <b>{member.level}</b>
+                              {member.quantity > 1 && <em>×{member.quantity}</em>}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <p>Équipe inconnue</p>
+                    )}
+                  </div>
                 </li>
               ))}
-              {myIndex >= 5 && (
-                <li className="me">
-                  <b>{myIndex + 1}</b>
-                  <span>
-                    {players[myIndex].gameName}
-                    <small>#{players[myIndex].tagLine}</small>
-                  </span>
-                  <strong>{players[myIndex].bestScore} pts</strong>
-                </li>
-              )}
             </ol>
           )}
         </article>
