@@ -4291,3 +4291,38 @@ body.wheel-result-open #root {
   padding: 1px 5px;
   background: var(--paper);
 }
+
+/* ---------- Dernière chance (dernier champion perdu sur une défaite) ---------- */
+.last-chance-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-bottom: 26px;
+  padding: 16px 20px;
+  border: 1px solid var(--red);
+  border-left-width: 4px;
+  background: rgba(164, 60, 49, 0.08);
+}
+
+.dashboard-page .last-chance-banner {
+  margin: 26px 0 0;
+}
+
+.last-chance-banner strong {
+  color: var(--red);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.last-chance-banner p {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.last-chance-banner .wheel-link {
+  margin: 0;
+}

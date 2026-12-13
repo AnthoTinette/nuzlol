@@ -116,6 +116,8 @@ insert into public.game_settings (key, value, description) values
   ('loss_value_share',   1,    'Part des points de niveaux perdue quand un champion sort : 1 = tout, 0.5 = la moitié (0 à 1).'),
   ('kill_percent',       5,    'Part de la roue par kill sur un adversaire, en % (0 à 100).'),
   ('assist_percent',     3,    'Part de la roue par assist, partagée entre les champions tués, en % (0 à 100).'),
+  ('defeat_kill_percent',   2, 'Après une défaite : part de la roue par kill sur un adversaire, en % (0 à 100).'),
+  ('defeat_assist_percent', 1, 'Après une défaite : part de la roue par assist, partagée entre les champions tués, en % (0 à 100).'),
   ('wheel_spins',        1,    'Lancers de roue après une victoire (entier, 1 à 10).'),
   ('mvp_wheel_spins',    2,    'Lancers de roue après une victoire MVP (entier, 1 à 10).'),
   ('streak_for_reward',  3,    'Victoires d''affilée pour gagner un champion aléatoire (entier, 1 à 50).')

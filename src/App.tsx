@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import DevTools from "./DevTools";
 import {
   ASSIST_PERCENT,
+  DEFEAT_ASSIST_PERCENT,
+  DEFEAT_KILL_PERCENT,
   KILL_PERCENT,
   LOSS_POINTS,
   MAX_BOREDOM,
@@ -836,6 +838,8 @@ function ChampionWheel({
   team,
   teamFull,
   onRemoveFromTeam,
+  lastChance = false,
+  onLastChanceLost,
 }: {
   catalog: Champion[];
   catalogLoading: boolean;
@@ -844,6 +848,9 @@ function ChampionWheel({
   // Équipe complète : la roue est bloquée tant qu'aucune place n'est libérée.
   teamFull: boolean;
   onRemoveFromTeam: (championId: string) => void;
+  // Dernière chance : capturer un champion sauve la run, sinon elle se termine.
+  lastChance?: boolean;
+  onLastChanceLost?: () => void;
 }) {
   const [entries, setEntries] = useState<WheelEntry[]>(loadWheelEntries);
   const [entryType, setEntryType] = useState<EntryType>("champion");
@@ -1085,6 +1092,27 @@ function ChampionWheel({
 
   return (
     <section className="wheel-page page-enter">
+      {lastChance && (
+        <div className="last-chance-banner" role="alert">
+          <div>
+            <strong>Dernière chance</strong>
+            <p>
+              Ton dernier champion est tombé. Lance la roue : si elle capture un champion, la run
+              continue. Sinon, elle est terminée.
+            </p>
+          </div>
+          <button
+            className="wheel-link"
+            onClick={() => {
+              if (window.confirm("Abandonner la dernière chance et terminer la run ?")) {
+                onLastChanceLost?.();
+              }
+            }}
+          >
+            Abandonner
+          </button>
+        </div>
+      )}
       <header className="inventory-header">
         <div>
           <div className="eyebrow">
@@ -1384,7 +1412,7 @@ function ChampionWheel({
                       ? " (MVP : relance possible tant que le 1er tirage n'est pas ajouté)"
                       : ""
                   }`
-                : "Plus de lancer : la prochaine victoire remplira la roue."}
+                : "Plus de lancer : la prochaine partie remplira la roue."}
             </p>
           )}
 
@@ -1432,7 +1460,11 @@ function ChampionWheel({
               feedback={feedback}
               onAdd={addWinner}
               onReroll={canReroll ? spin : undefined}
-              onClose={() => setResultOpen(false)}
+              onClose={() => {
+                setResultOpen(false);
+                // Dernière chance : plus de lancer et aucun champion ajouté, la run est perdue.
+                if (lastChance && feedback !== "added" && spinsLeft <= 0) onLastChanceLost?.();
+              }}
             />
           )}
         </div>
@@ -1668,13 +1700,16 @@ function loadSeenMatches(): string[] | null {
   }
 }
 
-// Après une victoire : une entrée par adversaire tué (5 % par kill, 3 % par assist), le reste va à
-// « Dans le cul » (pas de capture). Défaite : la roue ne bouge pas. Seule la dernière nouvelle
-// victoire compte. La toute première fois, l'historique existant sert de point de départ.
+// Après chaque partie comptée : une entrée par adversaire tué, le reste va à « Dans le cul » (pas
+// de capture). Victoire : KILL_PERCENT par kill et ASSIST_PERCENT par assist ; défaite (le champion
+// joué est perdu) : DEFEAT_KILL_PERCENT et DEFEAT_ASSIST_PERCENT. Seule la dernière nouvelle
+// partie compte. La toute première fois, l'historique existant sert de point de départ.
 function updateWheelFromMatches(
   matches: MatchSummary[],
   catalog: Champion[],
   team: InventoryChampion[],
+  // Parties jouées avec un champion épuisé et injouable : elles ne remplissent pas la roue.
+  excluded: Set<string> = new Set(),
 ): WheelNotice | null {
   const seen = loadSeenMatches();
   try {
@@ -1705,10 +1740,10 @@ function updateWheelFromMatches(
     saveSubstitute(null);
   }
 
-  const latestWin = newMatches
+  const latest = newMatches
     .filter(
       (match) =>
-        match.win &&
+        !excluded.has(match.id) &&
         // Comme pour les points : seules comptent les parties jouées avec un champion de l'équipe,
         // ou la partie jouée avec le champion de remplacement.
         (match === substituteMatch ||
@@ -1719,9 +1754,9 @@ function updateWheelFromMatches(
           )),
     )
     .sort((first, second) => second.playedAt - first.playedAt)[0];
-  if (!latestWin) return null;
+  if (!latest) return null;
 
-  return fillWheelFromMatch(latestWin, catalog);
+  return fillWheelFromMatch(latest, catalog);
 }
 
 // Remplit la roue avec les stats d'une victoire et règle les lancers (2 si MVP). Sert après une
@@ -1731,7 +1766,7 @@ function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNoti
     return {
       title: "Roue inchangée",
       lines: [
-        `Victoire avec ${match.championName}, mais le détail des kills n'est pas disponible pour cette partie.`,
+        `${match.win ? "Victoire" : "Défaite"} avec ${match.championName}, mais le détail des kills n'est pas disponible pour cette partie.`,
       ],
     };
   }
@@ -1747,7 +1782,7 @@ function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNoti
   return {
     title: "Roue mise à jour",
     lines: [
-      `Victoire avec ${match.championName} : ${entries
+      `${match.win ? "Victoire" : "Défaite"} avec ${match.championName} : ${entries
         .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
         .join(" · ")}`,
       isMvp
@@ -1768,10 +1803,13 @@ function buildWheelEntries(match: MatchSummary, catalog: Champion[]): WheelEntry
     (total, victim) => total + (victim.assists ?? 0),
     0,
   );
-  const assistShare = killed.length ? (totalAssists * ASSIST_PERCENT) / killed.length : 0;
+  // Taux plus faibles après une défaite.
+  const killPercent = match.win ? KILL_PERCENT : DEFEAT_KILL_PERCENT;
+  const assistPercent = match.win ? ASSIST_PERCENT : DEFEAT_ASSIST_PERCENT;
+  const assistShare = killed.length ? (totalAssists * assistPercent) / killed.length : 0;
   const raw = killed.map((victim) => ({
     champion: victim.champion,
-    percent: victim.count * KILL_PERCENT + assistShare,
+    percent: victim.count * killPercent + assistShare,
   }));
   // Plus de 100 % cumulés (très grosse partie) : on ramène l'ensemble à 100 %.
   const sum = raw.reduce((total, victim) => total + victim.percent, 0);
@@ -1834,7 +1872,8 @@ function FillWheelDialog({
         </div>
         <h2 id="fill-wheel-title">Remplacer la roue ?</h2>
         <p className="wheel-hint">
-          Victoire avec {played?.name ?? match.championName} · {match.kills} / {match.deaths} /{" "}
+          {match.win ? "Victoire" : "Défaite"} avec {played?.name ?? match.championName} ·{" "}
+          {match.kills} / {match.deaths} /{" "}
           {match.assists} · {formatAgo(match.playedAt)}
         </p>
 
@@ -2204,7 +2243,7 @@ function MatchHistory({
   onFillWheel,
 }: {
   catalog: Champion[];
-  // Remplit la roue avec les stats d'une victoire (secours si la roue ne s'est pas mise à jour).
+  // Remplit la roue avec les stats d'une partie (secours si la roue ne s'est pas mise à jour).
   onFillWheel: (match: MatchSummary) => void;
 }) {
   // Le Riot ID se saisit dans la barre du haut ; la synchronisation y enregistre les parties.
@@ -2407,13 +2446,13 @@ function MatchHistory({
                     <div className="history-result">
                       <strong>{match.remake ? "Remake" : match.win ? "Victoire" : "Défaite"}</strong>
                       <span>{formatAgo(match.playedAt)}</span>
-                      {match.win && !match.remake && (
+                      {!match.remake && (
                         <button
                           className="history-wheel-button"
                           disabled={!hasVictims}
                           title={
                             hasVictims
-                              ? "Remplace la roue actuelle par celle de cette victoire"
+                              ? `Remplace la roue actuelle par celle de cette ${match.win ? "victoire" : "défaite"}`
                               : "Détail des kills indisponible pour cette partie"
                           }
                           onClick={(event) => {
@@ -2486,7 +2525,7 @@ type LostChampion = Champion & {
   level?: number;
   games?: number;
   wins?: number;
-  reason?: "removed" | "fled" | "defeat" | "overexposed";
+  reason?: "removed" | "fled" | "defeat" | "overexposed" | "exhausted";
   penalty?: number; // points perdus avec ce champion
   addedAt?: number; // arrivée dans l'équipe ; absent des pertes plus anciennes (timeline du dashboard)
 };
@@ -2494,7 +2533,7 @@ type LostChampion = Champion & {
 function toLost(
   champion: InventoryChampion,
   lostAt: number,
-  reason: "removed" | "fled" | "defeat" | "overexposed",
+  reason: "removed" | "fled" | "defeat" | "overexposed" | "exhausted",
 ): LostChampion {
   return {
     id: champion.id,
@@ -2524,6 +2563,9 @@ type CurrentRun = {
   // Paliers de POINTS_MILESTONE atteints pour la première fois, avec leur date (timeline du
   // dashboard). Absent des runs commencées avant cette fonctionnalité.
   milestones?: Milestone[];
+  // Dernière chance : le dernier champion a été perdu sur une défaite, mais la roue de cette
+  // défaite peut encore capturer un champion. La run ne se termine que si la roue échoue.
+  lastChance?: boolean;
 };
 type Milestone = { points: number; at: number };
 const POINTS_MILESTONE = 100;
@@ -2630,6 +2672,7 @@ function LostList({ lost, finished }: { lost: LostChampion[]; finished: boolean 
           <em>
             {champion.reason === "fled" ? "S'est enfui · " : ""}
             {champion.reason === "overexposed" ? "Fatigué · " : ""}
+            {champion.reason === "exhausted" ? "Mort d'épuisement · " : ""}
             {champion.reason === "defeat" ? "Défaite · " : ""}
             {finished && index === lost.length - 1 ? "Dernier champion · " : ""}
             {formatDateTime(champion.lostAt)}
@@ -2851,6 +2894,7 @@ const lossReasonLabel: Record<string, string> = {
   defeat: "Perdu sur une défaite",
   fled: "S'est enfui (ennui)",
   overexposed: "Supprimé (fatigue)",
+  exhausted: "Mort d'épuisement",
   removed: "Retiré de l'équipe",
 };
 
@@ -3202,7 +3246,11 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
                 <b>Épuisé</b> : à {MAX_OVEREXPOSURE} de fatigue ou plus, le champion ne peut plus
                 être joué jusqu'à ce que sa fatigue retombe à 0, sauf s'il est le dernier de
                 l'équipe. Si toute l'équipe est épuisée, c'est le moins fatigué qui peut être joué.
-                Une partie jouée avec un champion injouable n'est pas comptée.
+              </li>
+              <li>
+                <b>Mort d'épuisement</b> : jouer un champion épuisé et injouable le fait mourir. Il
+                quitte l'équipe (et coûte ses points de niveaux), la roue ne se met pas à jour, et la
+                partie ne compte pour rien d'autre.
               </li>
             </ul>
           </section>
@@ -3214,6 +3262,16 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
                 Après une victoire, la <b>roue</b> se remplit avec les adversaires tués :{" "}
                 {KILL_PERCENT} % par kill, plus {ASSIST_PERCENT} % par assist partagés entre eux. Le
                 reste va à « {MISS_ENTRY_NAME} » (pas de capture).
+              </li>
+              <li>
+                Après une <b>défaite</b>, le champion joué est perdu, mais la roue se remplit aussi,
+                avec des taux plus faibles : {DEFEAT_KILL_PERCENT} % par kill et{" "}
+                {DEFEAT_ASSIST_PERCENT} % par assist, selon les mêmes règles.
+              </li>
+              <li>
+                <b>Dernière chance</b> : si tu perds ton dernier champion sur une défaite, la run
+                n'est pas encore finie. Lance la roue de cette défaite : si elle capture un
+                champion, la run continue ; sinon, elle est terminée.
               </li>
               <li>
                 <b>
@@ -3255,7 +3313,7 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
                 .
               </li>
               <li>
-                <b>Champion qui sort de l'équipe</b> (défaite, fuite, suppression) : tu
+                <b>Champion qui sort de l'équipe</b> (défaite, fuite, épuisement, suppression) : tu
                 perds tous les points que ses niveaux ont rapportés.
               </li>
               <li>Le score d'une run ne descend jamais sous 0.</li>
@@ -3283,7 +3341,7 @@ function DashboardPage({
   catalog: Champion[];
   myKey: string | null;
   historyVersion: number;
-  onNavigate: (page: "draw" | "history" | "ranking" | "runs" | "inventory") => void;
+  onNavigate: (page: "draw" | "history" | "ranking" | "runs" | "inventory" | "wheel") => void;
 }) {
   const { current, history } = log;
   const timeline = run.started ? buildTimeline(current, inventory) : [];
@@ -3338,6 +3396,18 @@ function DashboardPage({
         </div>
       </header>
       {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} />}
+      {run.started && current.lastChance && !inventory.length && (
+        <div className="last-chance-banner" role="alert">
+          <div>
+            <strong>Dernière chance</strong>
+            <p>Ton équipe est vide, mais la roue de ta dernière défaite peut encore sauver la run.</p>
+          </div>
+          <button className="primary-button" onClick={() => onNavigate("wheel")}>
+            <Icon name="wheel" size={18} />
+            Lancer la roue
+          </button>
+        </div>
+      )}
 
       <section className="dashboard-timeline" aria-label="Timeline des captures et pertes">
         <p className="dashboard-timeline-meta">
@@ -3579,7 +3649,7 @@ function RunLogPage({
             . Fais tourner ton équipe : plusieurs champions montés rapportent bien plus qu'un seul.
           </li>
           <li>
-            <b>Champion qui sort de l'équipe</b> (défaite, fuite ou suppression) : tu
+            <b>Champion qui sort de l'équipe</b> (défaite, fuite, épuisement ou suppression) : tu
             perds tous les points que ses niveaux ont rapportés. Un niveau 1 ne coûte rien.
           </li>
           <li>
@@ -3718,7 +3788,7 @@ function loadLastSync(): number | null {
 type FledChampion = {
   champion: InventoryChampion;
   at: number;
-  reason: "fled" | "defeat" | "overexposed";
+  reason: "fled" | "defeat" | "overexposed" | "exhausted";
 };
 
 type PointsBreakdown = {
@@ -3743,7 +3813,7 @@ type SyncOutcome = {
   rewardEarned: boolean; // la série vient d'atteindre STREAK_FOR_REWARD pendant cette synchro
   exhausted: string[]; // champions devenus épuisés pendant cette synchro
   rested: string[]; // champions qui ne sont plus épuisés (fatigue retombée à 0)
-  blocked: { name: string; at: number }[]; // parties non comptées : champion épuisé joué
+  blocked: { id: string; name: string; at: number }[]; // parties non comptées : champion épuisé joué
   steps: { at: number; delta: number }[]; // points de chaque partie comptée, dans l'ordre
 };
 
@@ -3778,7 +3848,7 @@ function applyMatches(
   let counted = 0;
   const exhaustedNow = new Set<string>();
   const restedNow = new Set<string>();
-  const blocked: { name: string; at: number }[] = [];
+  const blocked: { id: string; name: string; at: number }[] = [];
   const steps: { at: number; delta: number }[] = [];
 
   for (const match of ordered) {
@@ -3791,15 +3861,22 @@ function applyMatches(
     const isSubstitute = !playedFromTeam && substituteMatchIds.has(match.id);
     if (!playedFromTeam && !(isSubstitute && eligible.length)) continue;
 
-    // Champion épuisé joué alors qu'il ne le pouvait pas : la partie n'est pas comptée (ni points,
-    // ni niveau, ni ennui, ni fatigue). Elle est marquée comme vue pour n'être signalée qu'une fois.
+    // Champion épuisé joué alors qu'il ne le pouvait pas : il meurt d'épuisement. Il quitte
+    // l'équipe (et coûte sa valeur), mais la partie ne compte pour rien d'autre (ni victoire ou
+    // défaite, ni niveau, ni ennui, ni fatigue, ni roue).
     const playable = playableIds(team);
     const forbidden = eligible.find(
       (champion) => normalize(champion.id) === playedKey && !playable.has(champion.id),
     );
     if (forbidden) {
-      blocked.push({ name: forbidden.name, at: match.playedAt });
+      blocked.push({ id: match.id, name: forbidden.name, at: match.playedAt });
       for (const champion of eligible) champion.syncedAt = match.playedAt;
+      const penalty = lossPenalty(levelOf(forbidden));
+      points.lost += penalty;
+      steps.push({ at: match.playedAt, delta: -penalty });
+      fled.push({ champion: forbidden, at: match.playedAt, reason: "exhausted" });
+      team = team.filter((champion) => champion !== forbidden);
+      if (!team.length) break;
       continue;
     }
     counted += 1;
@@ -3901,7 +3978,11 @@ type SyncReport = {
   goToHistory?: boolean;
 };
 
-function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
+function buildSyncReport(
+  outcome: SyncOutcome,
+  scoreAfter: number,
+  lastChance = false,
+): SyncReport {
   const lines: SyncReport["lines"] = [];
 
   outcome.fled.forEach(({ champion, reason }) =>
@@ -3912,7 +3993,9 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
           ? `${champion.name} a perdu la game et quitte l'équipe.`
           : reason === "overexposed"
             ? `${champion.name} a dépassé ${MAX_OVEREXPOSURE} de fatigue : supprimé.`
-            : `Votre champion ${champion.name} s'est enfui car il s'est senti délaissé.`,
+            : reason === "exhausted"
+              ? `${champion.name} a été joué alors qu'il était épuisé : mort d'épuisement.`
+              : `Votre champion ${champion.name} s'est enfui car il s'est senti délaissé.`,
     }),
   );
   outcome.levelUps.forEach(({ name, to }) =>
@@ -3933,7 +4016,14 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
     });
   }
   if (!outcome.inventory.length) {
-    lines.push({ kind: "info", text: "Ton équipe est vide : la run est terminée." });
+    lines.push(
+      lastChance
+        ? {
+            kind: "fled",
+            text: "Ton dernier champion est tombé, mais la roue de cette défaite peut sauver la run : lance-la. Si elle ne capture personne, la run est terminée.",
+          }
+        : { kind: "info", text: "Ton équipe est vide : la run est terminée." },
+    );
   }
   outcome.inventory
     .filter((champion) => champion.boredom === MAX_BOREDOM - 1)
@@ -3943,12 +4033,6 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
         text: `${champion.name} s'ennuie (${champion.boredom}/${MAX_BOREDOM}) : joue-le avant qu'il ne s'enfuie.`,
       }),
     );
-  outcome.blocked.forEach(({ name, at }) =>
-    lines.push({
-      kind: "fled",
-      text: `Partie du ${formatDateTime(at)} avec ${name} non comptée : il était épuisé.`,
-    }),
-  );
   outcome.exhausted.forEach((name) =>
     lines.push({
       kind: "fled",
@@ -4001,7 +4085,7 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
     };
   }
   return {
-    tone: outcome.fled.length || outcome.blocked.length || outcome.exhausted.length ? "warn" : "ok",
+    tone: outcome.fled.length || outcome.exhausted.length ? "warn" : "ok",
     title: `${outcome.counted} partie${outcome.counted > 1 ? "s" : ""} prise${outcome.counted > 1 ? "s" : ""} en compte`,
     lines,
   };
@@ -4123,7 +4207,11 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                 ? plural
                   ? "Des champions sont fatigués"
                   : "Un champion est fatigué"
-                : "Des champions ont quitté l'équipe"}
+                : fled.every((item) => item.reason === "exhausted")
+                  ? plural
+                    ? "Des champions sont morts d'épuisement"
+                    : "Un champion est mort d'épuisement"
+                  : "Des champions ont quitté l'équipe"}
         </h2>
         <ul className="fled-list">
           {fled.map(({ champion, reason }) => (
@@ -4136,7 +4224,9 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                     ? "Défaite sur la game : votre champion est perdu."
                     : reason === "overexposed"
                       ? `Fatigue au-delà de ${MAX_OVEREXPOSURE} : votre champion est supprimé.`
-                      : "Votre champion s'est enfui car il s'est senti délaissé."}
+                      : reason === "exhausted"
+                        ? "Joué alors qu'il était épuisé : votre champion est mort d'épuisement."
+                        : "Votre champion s'est enfui car il s'est senti délaissé."}
                 </p>
                 <em>
                   Niv. {levelOf(champion)} · {champion.games} partie{champion.games > 1 ? "s" : ""}
@@ -4480,7 +4570,51 @@ export default function App({ account }: { account: Account }) {
     if (inventory.some((item) => item.id === champion.id)) return "owned";
     if (totalChampions >= MAX_INVENTORY_SIZE) return "full";
     addChampions([champion]);
+    // Dernière chance réussie : la run est sauvée.
+    if (runLog.current.lastChance) {
+      setRunLog((log) => ({ ...log, current: { ...log.current, lastChance: false } }));
+      setSyncReport({
+        tone: "ok",
+        title: "Run sauvée !",
+        lines: [{ kind: "level", text: `${champion.name} rejoint l'équipe : la run ${run.number} continue.` }],
+      });
+    }
     return "added";
+  }
+
+  // Dernière chance ratée (ou abandonnée) : la run se termine comme si l'équipe s'était vidée.
+  function endRunAfterLastChance() {
+    const { run: currentRun, runLog: log, championCatalog: catalog, inventory: team } =
+      latest.current;
+    if (!currentRun.started || !log.current.lastChance || team.length) return;
+    const { current } = log;
+    const endedAt = current.lost.length
+      ? Math.max(...current.lost.map((item) => item.lostAt))
+      : Date.now();
+    setRunLog({
+      current: emptyCurrentRun(),
+      history: [
+        {
+          number: currentRun.number,
+          startedAt: current.startedAt,
+          endedAt,
+          starter: current.starter,
+          lost: current.lost,
+          points: current.points,
+          games: current.games,
+        },
+        ...log.history,
+      ],
+    });
+    setRun((state) => ({ number: state.number + 1, started: false }));
+    setChosenId(null);
+    setTeam(drawTeam(catalog));
+    setSyncReport({
+      tone: "warn",
+      title: `Run ${currentRun.number} terminée`,
+      lines: [{ kind: "info", text: "La roue n'a capturé personne : choisis un nouveau starter." }],
+    });
+    setPage("draw");
   }
 
   // Applique un nouvel état de l'équipe : consigne les pertes dans le journal et termine la run
@@ -4491,13 +4625,15 @@ export default function App({ account }: { account: Account }) {
     pointsDelta: number,
     gamesDelta: number,
     steps: { at: number; delta: number }[] = [{ at: Date.now(), delta: pointsDelta }],
+    lastChance = false,
   ) {
     const { run: currentRun, championCatalog: catalog } = latest.current;
     setInventory(next);
     setInventoryNotice("");
     if (!currentRun.started) return;
 
-    const ending = next.length === 0;
+    // En dernière chance, l'équipe est vide mais la run continue jusqu'au lancer de la roue.
+    const ending = next.length === 0 && !lastChance;
     const finishedNumber = currentRun.number;
     const endedAt = lost.length ? Math.max(...lost.map((item) => item.lostAt)) : Date.now();
 
@@ -4508,7 +4644,17 @@ export default function App({ account }: { account: Account }) {
         const games = (log.current.games ?? 0) + gamesDelta;
         const milestones = addMilestones(log.current, steps);
         if (!ending) {
-          return { ...log, current: { ...log.current, lost: allLost, points, games, milestones } };
+          return {
+            ...log,
+            current: {
+              ...log.current,
+              lost: allLost,
+              points,
+              games,
+              milestones,
+              ...(lastChance ? { lastChance: true, winStreak: 0 } : {}),
+            },
+          };
         }
         return {
           current: emptyCurrentRun(),
@@ -4551,13 +4697,14 @@ export default function App({ account }: { account: Account }) {
 
   // Récupère les dernières parties du compte enregistré dans l'onglet Historique, puis met à jour
   // niveaux et ennui de chaque champion de l'équipe.
-  // Appelée à chaque récupération de l'historique : une nouvelle victoire met la roue à jour.
-  function handleFetchedMatches(matches: MatchSummary[]) {
+  // Appelée à chaque récupération de l'historique : une nouvelle partie met la roue à jour.
+  function handleFetchedMatches(matches: MatchSummary[], excluded: Set<string> = new Set()) {
     const hadSubstitute = loadSubstitute() !== null;
     const notice = updateWheelFromMatches(
       matches,
       latest.current.championCatalog,
       latest.current.inventory,
+      excluded,
     );
     // Remplaçant consommé par une défaite : la page Roue doit quand même le retirer.
     if (!notice && hadSubstitute && !loadSubstitute()) setWheelVersion((version) => version + 1);
@@ -4621,7 +4768,19 @@ export default function App({ account }: { account: Account }) {
       setLastSyncAt(now);
       setSyncedAccount({ riotId: account, region });
       setHistoryVersion((version) => version + 1);
-      handleFetchedMatches(data.matches);
+      // Parties jouées avec un champion épuisé (mort d'épuisement) : calculées à l'avance pour
+      // qu'elles ne remplissent pas la roue.
+      const before = latest.current;
+      const excluded =
+        before.run.started && before.inventory.length
+          ? new Set(
+              applyMatches(before.inventory, data, new Set(loadSubstituteMatches()), {
+                winStreak: before.runLog.current.winStreak ?? 0,
+                streakReward: before.runLog.current.streakReward ?? false,
+              }).blocked.map((item) => item.id),
+            )
+          : new Set<string>();
+      handleFetchedMatches(data.matches, excluded);
 
       // L'équipe a pu changer pendant la requête : on repart de l'état le plus récent.
       const { inventory: current, run: currentRun } = latest.current;
@@ -4632,7 +4791,9 @@ export default function App({ account }: { account: Account }) {
           lines: [
             {
               kind: "info",
-              text: "Aucune run en cours : seuls l'historique et la roue ont été mis à jour.",
+              text: latest.current.runLog.current.lastChance
+                ? "Dernière chance en cours : lance la roue pour sauver la run."
+                : "Aucune run en cours : seuls l'historique et la roue ont été mis à jour.",
             },
           ],
         });
@@ -4644,13 +4805,30 @@ export default function App({ account }: { account: Account }) {
         winStreak: currentLog.winStreak ?? 0,
         streakReward: currentLog.streakReward ?? false,
       });
+      // Dernier champion perdu sur une défaite dont la roue vient d'être remplie, avec au moins
+      // un champion à capturer et un lancer disponible : la run peut encore être sauvée.
+      const lastLoss = outcome.fled[outcome.fled.length - 1];
+      const lossMatch =
+        !outcome.inventory.length && lastLoss?.reason === "defeat"
+          ? data.matches.find((match) => match.playedAt === lastLoss.at && !match.win)
+          : undefined;
+      const wheelSpins = loadWheelSpins();
+      const lastChance = Boolean(
+        lossMatch &&
+          wheelSpins &&
+          wheelSpins.matchId === String(lossMatch.id) &&
+          wheelSpins.used < wheelSpins.allowed &&
+          loadWheelEntries().some((entry) => entry.champion),
+      );
       commitInventory(
         outcome.inventory,
         outcome.fled.map(({ champion, at, reason }) => toLost(champion, at, reason)),
         pointsTotal(outcome.points),
         outcome.counted,
         outcome.steps,
+        lastChance,
       );
+      if (lastChance) setPage("wheel");
       // Série de victoires enregistrée, sauf si cette synchro a terminé la run.
       if (outcome.inventory.length) {
         setRunLog((log) => ({
@@ -4667,7 +4845,7 @@ export default function App({ account }: { account: Account }) {
         0,
         (latest.current.runLog.current.points ?? 0) + pointsTotal(outcome.points),
       );
-      setSyncReport(buildSyncReport(outcome, scoreAfter));
+      setSyncReport(buildSyncReport(outcome, scoreAfter, lastChance));
       if (outcome.fled.length) setFledAlert(outcome.fled);
     } catch (caught) {
       if (!(caught instanceof DOMException && caught.name === "AbortError")) {
@@ -4940,7 +5118,10 @@ export default function App({ account }: { account: Account }) {
                   </span>
                   <div>
                     <strong>Défaite</strong>
-                    <p>Suppression du champion</p>
+                    <p>
+                      Suppression du champion, mais capture possible ({DEFEAT_KILL_PERCENT}% / kill,{" "}
+                      {DEFEAT_ASSIST_PERCENT}% / assist)
+                    </p>
                   </div>
                 </div>
                 <div className="rule-line">
@@ -4949,7 +5130,9 @@ export default function App({ account }: { account: Account }) {
                   </span>
                   <div>
                     <strong>Capture de champion</strong>
-                    <p>5% / kill, 3% / assist (partagés)</p>
+                    <p>
+                      {KILL_PERCENT}% / kill, {ASSIST_PERCENT}% / assist (partagés) après une victoire
+                    </p>
                   </div>
                 </div>
                 <div className="rule-line">
@@ -4970,7 +5153,7 @@ export default function App({ account }: { account: Account }) {
                     <p>
                       +{OVEREXPOSURE_GAIN}/game d'affilée (dès la 2e), −{OVEREXPOSURE_DECAY}/game
                       avec un autre · à {MAX_OVEREXPOSURE} : épuisé, injouable jusqu'à 0 (sauf
-                      dernier champion)
+                      dernier champion) · joué quand même : mort d'épuisement
                     </p>
                   </div>
                 </div>
@@ -5080,6 +5263,8 @@ export default function App({ account }: { account: Account }) {
           team={run.started ? inventory : []}
           teamFull={run.started && totalChampions >= MAX_INVENTORY_SIZE}
           onRemoveFromTeam={removeChampion}
+          lastChance={run.started && Boolean(runLog.current.lastChance) && !inventory.length}
+          onLastChanceLost={endRunAfterLastChance}
         />
       ) : page === "history" ? (
         <MatchHistory

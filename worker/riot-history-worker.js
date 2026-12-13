@@ -37,9 +37,9 @@ const CACHE_MAX_ENTRIES = 200;
 const COUNTED_QUEUES = new Set([400, 420, 430, 440, 490]);
 
 // Limites d'une clé personnelle : 20 requêtes / seconde et 100 / 2 minutes.
-// Chaque partie coûte 1 requête (détail), plus 1 pour la timeline si c'est une victoire comptée :
-// la timeline ne sert qu'à remplir la roue après une victoire. Un lot de 5 parties en fait au plus 10,
-// suivi d'une pause.
+// Chaque partie coûte 1 requête (détail), plus 1 pour la timeline si elle est dans une file comptée
+// (hors remake) : la timeline sert à remplir la roue après la partie, victoire comme défaite. Un lot
+// de 5 parties en fait au plus 10, suivi d'une pause.
 const MATCH_BATCH_SIZE = 5;
 const BATCH_PAUSE_MS = 700;
 // En cas de 429, on attend et on réessaie seulement si Riot demande une courte pause.
@@ -514,12 +514,12 @@ export default {
               throw error;
             });
             if (!match) return null;
-            // La timeline donne qui a tué qui, ce qui ne sert qu'à remplir la roue après une
-            // victoire comptée : on ne la demande que dans ce cas. Si elle est introuvable, la
-            // partie reste affichée sans.
+            // La timeline donne qui a tué qui, ce qui sert à remplir la roue après une partie
+            // comptée, victoire comme défaite : inutile pour les autres files et les remakes. Si
+            // elle est introuvable, la partie reste affichée sans.
             const me = match.info?.participants?.find((participant) => participant.puuid === account.puuid);
             const needsTimeline =
-              me?.win && !me.gameEndedInEarlySurrender && COUNTED_QUEUES.has(match.info.queueId);
+              me && !me.gameEndedInEarlySurrender && COUNTED_QUEUES.has(match.info.queueId);
             let timeline = null;
             if (needsTimeline) {
               riotCalls += 1;
