@@ -197,7 +197,8 @@ function Icon({
     | "star"
     | "trophy"
     | "grid"
-    | "sync";
+    | "sync"
+    | "book";
   size?: number;
 }) {
   const paths = {
@@ -252,6 +253,14 @@ function Icon({
         <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
         <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
         <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+      </>
+    ),
+    book: (
+      <>
+        <path d="M5 5a2 2 0 0 1 2-2h12v15H7a2 2 0 0 0-2 2V5Z" />
+        <path d="M5 20a2 2 0 0 0 2 2h12v-4" />
+        <circle cx="12" cy="10.5" r="3" />
+        <path d="M9 10.5h6" />
       </>
     ),
     check: <path d="m5 12 4 4L19 6" />,
@@ -5022,9 +5031,183 @@ function SyncReportBanner({
   );
 }
 
+// ---------- LoLdex ----------
+// Tous les champions, grisés tant qu'ils n'ont jamais été capturés. Les captures sont gardées à
+// part (elles survivent à l'effacement de l'historique des runs) : date de la première, nombre.
+const DEX_STORAGE_KEY = "rift-vault-dex";
+type DexEntry = { firstAt: number; lastAt: number; keys: string[] };
+type Dex = Record<string, DexEntry>;
+
+function loadDex(): Dex {
+  try {
+    const saved = JSON.parse(cloudStorage.getItem(DEX_STORAGE_KEY) ?? "{}");
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+// Captures connues : équipe actuelle, champions perdus (run en cours et runs terminées) et
+// starters. Une capture est repérée par champion et minute d'arrivée : le starter, présent à la
+// fois comme starter et dans l'équipe, n'est compté qu'une fois.
+function collectCaptures(log: RunLog, inventory: InventoryChampion[]) {
+  const captures: { id: string; at: number }[] = [];
+  const add = (id: string | undefined, at: number | null | undefined) => {
+    if (id && at && Number.isFinite(at)) captures.push({ id, at });
+  };
+  for (const champion of inventory) add(champion.id, champion.addedAt);
+  add(log.current.starter?.id, log.current.startedAt);
+  for (const champion of log.current.lost) {
+    add(champion.id, champion.addedAt ?? log.current.startedAt ?? champion.lostAt);
+  }
+  for (const record of log.history) {
+    add(record.starter?.id, record.startedAt);
+    for (const champion of record.lost) {
+      add(champion.id, champion.addedAt ?? record.startedAt ?? champion.lostAt);
+    }
+  }
+  return captures;
+}
+
+function mergeDex(dex: Dex, captures: { id: string; at: number }[]): Dex | null {
+  let next: Dex | null = null;
+  for (const { id, at } of captures) {
+    const key = String(Math.round(at / 60_000));
+    const entry = (next ?? dex)[id];
+    if (entry?.keys.includes(key)) continue;
+    next ??= { ...dex };
+    next[id] = entry
+      ? {
+          firstAt: Math.min(entry.firstAt, at),
+          lastAt: Math.max(entry.lastAt, at),
+          keys: [...entry.keys, key],
+        }
+      : { firstAt: at, lastAt: at, keys: [key] };
+  }
+  return next;
+}
+
+const formatDexDate = (timestamp: number) =>
+  new Date(timestamp).toLocaleDateString("fr-FR", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+
+function LolDexPage({
+  catalog,
+  catalogLoading,
+  dex,
+  inventory,
+}: {
+  catalog: Champion[];
+  catalogLoading: boolean;
+  dex: Dex;
+  inventory: InventoryChampion[];
+}) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | "caught" | "missing">("all");
+  const inTeam = new Set(inventory.map((champion) => champion.id));
+  const caught = catalog.filter((champion) => dex[champion.id]).length;
+  const percent = catalog.length ? Math.round((caught / catalog.length) * 100) : 0;
+  const search = normalize(query);
+  const shown = catalog
+    .map((champion, index) => ({ champion, number: index + 1, entry: dex[champion.id] }))
+    .filter(({ champion, entry }) =>
+      (filter === "all" || (filter === "caught" ? entry : !entry)) &&
+      (!search || normalize(champion.name).includes(search)),
+    );
+
+  return (
+    <section className="history-page lodex-page page-enter">
+      <header className="inventory-header">
+        <div>
+          <div className="eyebrow">
+            <Icon name="book" size={16} />
+            ENCYCLOPÉDIE
+          </div>
+          <h1>LoLdex</h1>
+          <p>
+            Chaque champion capturé au fil des runs se colore ici, avec la date de sa première capture.
+          </p>
+        </div>
+        <div className="lodex-progress" aria-label={`${caught} champions capturés sur ${catalog.length}`}>
+          <strong>
+            {caught}
+            <small> / {catalog.length || "–"}</small>
+          </strong>
+          <span>capturés · {percent} %</span>
+          <i style={{ width: `${percent}%` }} aria-hidden="true" />
+        </div>
+      </header>
+
+      <div className="lodex-tools">
+        <input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Rechercher un champion"
+          aria-label="Rechercher un champion"
+        />
+        <div className="lodex-filters" role="group" aria-label="Filtrer">
+          {(
+            [
+              ["all", `Tous (${catalog.length})`],
+              ["caught", `Capturés (${caught})`],
+              ["missing", `Manquants (${catalog.length - caught})`],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              className={filter === value ? "active" : ""}
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {catalogLoading && !catalog.length ? (
+        <p className="runlog-empty">Chargement des champions…</p>
+      ) : shown.length === 0 ? (
+        <p className="runlog-empty">Aucun champion ne correspond.</p>
+      ) : (
+        <ol className="lodex-grid">
+          {shown.map(({ champion, number, entry }) => {
+            const count = entry?.keys.length ?? 0;
+            return (
+              <li
+                key={champion.id}
+                className={entry ? "caught" : "missing"}
+                style={{ "--champion-color": champion.color } as React.CSSProperties}
+                title={
+                  entry
+                    ? `${champion.name} · capturé ${count > 1 ? `${count} fois, la première le` : "le"} ${formatDexDate(entry.firstAt)}`
+                    : `${champion.name} · jamais capturé`
+                }
+              >
+                <div className="lodex-portrait">
+                  <img src={imageUrl(champion.id)} alt="" loading="lazy" draggable={false} />
+                  <span className="lodex-number">#{String(number).padStart(3, "0")}</span>
+                  {inTeam.has(champion.id) && <span className="lodex-badge">Dans l'équipe</span>}
+                  {count > 1 && <span className="lodex-count">×{count}</span>}
+                </div>
+                <strong>{champion.name}</strong>
+                <span>{entry ? `Capturé le ${formatDexDate(entry.firstAt)}` : "Non capturé"}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </section>
+  );
+}
+
 export default function App({ account }: { account: Account }) {
   const [page, setPage] = useState<
-    "dashboard" | "draw" | "inventory" | "wheel" | "history" | "runs" | "ranking"
+    "dashboard" | "draw" | "inventory" | "wheel" | "history" | "runs" | "ranking" | "lodex"
   >(() => (loadRun().started ? "dashboard" : "draw"));
   // État de la sauvegarde dans Supabase, affiché à côté du compte Discord.
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(getSaveStatus);
@@ -5180,6 +5363,15 @@ export default function App({ account }: { account: Account }) {
   useEffect(() => {
     cloudStorage.setItem(RUN_LOG_STORAGE_KEY, JSON.stringify(runLog));
   }, [runLog]);
+
+  // LoLdex : chaque nouvelle capture (équipe, pertes, starters) y est ajoutée et enregistrée.
+  const [dex, setDex] = useState<Dex>(loadDex);
+  useEffect(() => {
+    const next = mergeDex(dex, collectCaptures(runLog, inventory));
+    if (!next) return;
+    setDex(next);
+    cloudStorage.setItem(DEX_STORAGE_KEY, JSON.stringify(next));
+  }, [runLog, inventory, dex]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -5802,6 +5994,14 @@ export default function App({ account }: { account: Account }) {
             <span className="nav-label">Roue</span>
           </button>
           <button
+            className={page === "lodex" ? "active" : ""}
+            onClick={() => setPage("lodex")}
+            title="LoLdex"
+          >
+            <Icon name="book" size={18} />
+            <span className="nav-label">LoLdex</span>
+          </button>
+          <button
             className={page === "ranking" ? "active" : ""}
             onClick={() => setPage("ranking")}
             title="Classement"
@@ -6091,6 +6291,13 @@ export default function App({ account }: { account: Account }) {
           key={historyVersion}
           catalog={championCatalog}
           onFillWheel={fillWheelFromHistory}
+        />
+      ) : page === "lodex" ? (
+        <LolDexPage
+          catalog={championCatalog}
+          catalogLoading={catalogLoading}
+          dex={dex}
+          inventory={run.started ? inventory : []}
         />
       ) : page === "ranking" ? (
         <RankingPage
