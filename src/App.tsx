@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account } from "./AuthGate";
 import { cloudStorage, getSaveStatus, onSaveStatus, type SaveStatus } from "./storage";
 import { createPortal } from "react-dom";
@@ -2521,7 +2521,34 @@ type CurrentRun = {
   // Tirage gagné par STREAK_FOR_REWARD victoires d'affilée, pas encore utilisé. Il reste acquis
   // même si une défaite remet la série à 0 avant le tirage.
   streakReward: boolean;
+  // Paliers de POINTS_MILESTONE atteints pour la première fois, avec leur date (timeline du
+  // dashboard). Absent des runs commencées avant cette fonctionnalité.
+  milestones?: Milestone[];
 };
+type Milestone = { points: number; at: number };
+const POINTS_MILESTONE = 100;
+
+// Ajoute les paliers franchis pour la première fois. `steps` : variation de points partie par
+// partie. Les paliers d'une run sans historique, déjà dépassés, ne sont pas datés après coup.
+function addMilestones(
+  current: CurrentRun,
+  steps: { at: number; delta: number }[],
+): Milestone[] {
+  const known = current.milestones;
+  let reached = known
+    ? Math.max(0, ...known.map((milestone) => milestone.points))
+    : Math.floor((current.points ?? 0) / POINTS_MILESTONE) * POINTS_MILESTONE;
+  const added: Milestone[] = [];
+  let running = current.points ?? 0;
+  for (const step of steps) {
+    running = Math.max(0, running + step.delta);
+    while (running >= reached + POINTS_MILESTONE) {
+      reached += POINTS_MILESTONE;
+      added.push({ points: reached, at: step.at });
+    }
+  }
+  return [...(known ?? []), ...added];
+}
 type RunRecord = {
   number: number;
   startedAt: number | null;
@@ -2541,6 +2568,7 @@ const emptyCurrentRun = (): CurrentRun => ({
   games: 0,
   winStreak: 0,
   streakReward: false,
+  milestones: [],
 });
 
 
@@ -2874,6 +2902,213 @@ function buildTimeline(current: CurrentRun, inventory: InventoryChampion[]): Tim
   return events.sort((first, second) => first.at - second.at);
 }
 
+// Timeline zoomable : les événements sont placés selon leur date (zoom 1 = toute la run tient dans
+// la largeur). Glisser pour se déplacer, Ctrl + molette (ou pincer sur un pavé tactile) et les
+// boutons pour zoomer. Deux événements trop proches sont décalés pour ne pas se chevaucher.
+const TIMELINE_PADDING = 48; // marge à chaque bout, en px
+const TIMELINE_MIN_GAP = 58; // écart minimal entre deux portraits, en px
+const TIMELINE_MAX_ZOOM = 60;
+// Fond par centaine de points, de plus en plus rouge à mesure que la run devient difficile :
+// classes band-0 (0-99, blanc cassé) à band-6 (600 et plus, rouge foncé).
+const TIMELINE_BAND_MAX = 6;
+
+function RunTimeline({
+  events,
+  milestones,
+  score,
+}: {
+  events: TimelineEvent[];
+  milestones: Milestone[];
+  score: number; // score actuel, affiché au bout de la ligne
+}) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [dragging, setDragging] = useState(false);
+  const drag = useRef<{ x: number; scroll: number; moved: boolean } | null>(null);
+  // Point à garder sous le curseur (ou au centre) pendant un zoom : date et position à l'écran.
+  const anchor = useRef<{ at: number; x: number } | null>(null);
+  const [now] = useState(() => Date.now());
+
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setWidth(element.clientWidth));
+    observer.observe(element);
+    setWidth(element.clientWidth);
+    return () => observer.disconnect();
+  }, []);
+
+  const start = events[0].at;
+  const end = Math.max(now, events[events.length - 1].at);
+  const span = Math.max(end - start, 60_000);
+  const scale = (Math.max(width - 2 * TIMELINE_PADDING, 120) / span) * zoom; // px par ms
+  const xOf = (at: number) => TIMELINE_PADDING + (at - start) * scale;
+  const timeOf = (x: number) => start + (x - TIMELINE_PADDING) / scale;
+
+  let previous = -Infinity;
+  const positions = events.map((event) => {
+    const x = Math.max(xOf(event.at), previous + TIMELINE_MIN_GAP);
+    previous = x;
+    return x;
+  });
+  const nowX = Math.max(xOf(end), previous + TIMELINE_MIN_GAP / 2);
+  const contentWidth = Math.max(nowX + TIMELINE_PADDING, width);
+
+  // Jalons de points : un repère chaque fois que le score de la run atteint un nouveau palier.
+  const ticks = milestones
+    .filter((milestone) => milestone.at >= start)
+    .map((milestone) => ({ x: xOf(milestone.at), label: `${milestone.points} pts` }));
+  // Fond d'une couleur différente pour chaque centaine : de 0 au premier jalon, puis d'un jalon au
+  // suivant, et du dernier jusqu'au bout.
+  const bands = [0, ...ticks.map((tick) => tick.x), contentWidth].flatMap((from, index, edges) =>
+    index < edges.length - 1 ? [{ from, to: edges[index + 1], level: index }] : [],
+  );
+
+  // Ouverture sur les événements les plus récents.
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element || !width || opened.current) return;
+    opened.current = true;
+    element.scrollLeft = element.scrollWidth;
+  }, [width]);
+
+  // Après un zoom, on replace le point d'ancrage au même endroit de l'écran.
+  useLayoutEffect(() => {
+    const element = viewport.current;
+    if (!element || !anchor.current) return;
+    element.scrollLeft = xOf(anchor.current.at) - anchor.current.x;
+    anchor.current = null;
+  });
+
+  function zoomTo(next: number, screenX?: number) {
+    const element = viewport.current;
+    const clamped = Math.min(Math.max(next, 1), TIMELINE_MAX_ZOOM);
+    if (!element || clamped === zoom) return;
+    const x = screenX ?? element.clientWidth / 2;
+    anchor.current = { at: timeOf(element.scrollLeft + x), x };
+    setZoom(clamped);
+  }
+
+  // Ctrl + molette, ou pincement sur un pavé tactile (le navigateur l'envoie avec ctrlKey).
+  // La molette seule continue de faire défiler la page.
+  const zoomRef = useRef(zoomTo);
+  zoomRef.current = zoomTo;
+  useEffect(() => {
+    const element = viewport.current;
+    if (!element) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      const rect = element.getBoundingClientRect();
+      zoomRef.current(zoom * Math.exp(-event.deltaY * 0.01), event.clientX - rect.left);
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, [zoom]);
+
+  function onPointerDown(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || !viewport.current) return;
+    drag.current = { x: event.clientX, scroll: viewport.current.scrollLeft, moved: false };
+  }
+  function onPointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    const element = viewport.current;
+    if (!drag.current || !element) return;
+    const delta = event.clientX - drag.current.x;
+    if (!drag.current.moved && Math.abs(delta) < 4) return;
+    if (!drag.current.moved) {
+      drag.current.moved = true;
+      setDragging(true);
+      element.setPointerCapture(event.pointerId);
+    }
+    element.scrollLeft = drag.current.scroll - delta;
+  }
+  function endDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (drag.current?.moved) viewport.current?.releasePointerCapture(event.pointerId);
+    drag.current = null;
+    setDragging(false);
+  }
+
+  return (
+    <div className="timeline-frame">
+      <div className="timeline-tools">
+        <span>Glisser pour se déplacer · Ctrl + molette pour zoomer</span>
+        <button onClick={() => zoomTo(zoom / 1.6)} disabled={zoom <= 1} aria-label="Dézoomer">
+          −
+        </button>
+        <b>×{zoom < 10 ? zoom.toFixed(1).replace(".0", "") : Math.round(zoom)}</b>
+        <button
+          onClick={() => zoomTo(zoom * 1.6)}
+          disabled={zoom >= TIMELINE_MAX_ZOOM}
+          aria-label="Zoomer"
+        >
+          +
+        </button>
+        <button className="timeline-fit" onClick={() => zoomTo(1)} disabled={zoom === 1}>
+          Tout voir
+        </button>
+      </div>
+      <div
+        className={`timeline-viewport ${dragging ? "dragging" : ""}`}
+        ref={viewport}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+      >
+        <ol className="timeline" style={{ width: contentWidth }}>
+          {bands.map((band) => (
+            <li
+              key={`band-${band.level}`}
+              className={`timeline-band band-${Math.min(band.level, TIMELINE_BAND_MAX)}`}
+              style={{ left: band.from, width: Math.max(band.to - band.from, 0) }}
+              aria-hidden="true"
+            />
+          ))}
+          {ticks.map((tick) => (
+            <li
+              key={tick.label}
+              className="timeline-tick"
+              style={{ left: tick.x }}
+              title={`Palier de ${tick.label} atteint`}
+            >
+              <span>{tick.label}</span>
+            </li>
+          ))}
+          {events.map((event, index) => (
+            <li
+              key={`${event.kind}-${event.champion.id}-${event.at}-${index}`}
+              className={`timeline-event ${event.kind} ${index === 0 ? "first" : ""} ${
+                index === events.length - 1 ? "last" : ""
+              }`}
+              style={{ left: positions[index] }}
+              tabIndex={0}
+              aria-label={`${event.champion.name} · ${event.detail} · ${formatDateTime(event.at)}`}
+            >
+              <img src={imageUrl(event.champion.id)} alt="" loading="lazy" draggable={false} />
+              <span className="timeline-dot" aria-hidden="true" />
+              {/* Détail au survol (ou au focus clavier), du côté libre de la ligne. */}
+              <span className="timeline-tip" aria-hidden="true">
+                <strong>{event.champion.name}</strong>
+                <span>{event.detail}</span>
+                <em>{formatDateTime(event.at)}</em>
+              </span>
+            </li>
+          ))}
+          <li
+            className="timeline-now"
+            style={{ left: nowX }}
+            title={`Score actuel de la run : ${formatPoints(score)}`}
+          >
+            <span>{formatPoints(score)}</span>
+          </li>
+        </ol>
+      </div>
+    </div>
+  );
+}
+
 function useLeaderboard() {
   const [players, setPlayers] = useState<RankedPlayer[] | null>(null);
   const [error, setError] = useState(false);
@@ -3073,12 +3308,6 @@ function DashboardPage({
   const playable = playableIds(inventory);
   const arrivals = timeline.filter((event) => event.kind !== "loss").length;
   const [rulesOpen, setRulesOpen] = useState(false);
-  // La timeline défile vers la droite : on l'ouvre sur les événements les plus récents.
-  const timelineRef = useRef<HTMLOListElement>(null);
-  useEffect(() => {
-    const element = timelineRef.current;
-    if (element) element.scrollLeft = element.scrollWidth;
-  }, [timeline.length]);
 
   return (
     <section className="history-page dashboard-page page-enter">
@@ -3122,25 +3351,11 @@ function DashboardPage({
         {timeline.length === 0 ? (
           <p className="runlog-empty">Rien pour l'instant : la timeline démarre avec le starter.</p>
         ) : (
-          <ol className="timeline" ref={timelineRef}>
-            {timeline.map((event, index) => (
-              <li
-                key={`${event.kind}-${event.champion.id}-${event.at}-${index}`}
-                className={event.kind}
-                tabIndex={0}
-                aria-label={`${event.champion.name} · ${event.detail} · ${formatDateTime(event.at)}`}
-              >
-                <img src={imageUrl(event.champion.id)} alt="" loading="lazy" />
-                <span className="timeline-dot" aria-hidden="true" />
-                {/* Détail au survol (ou au focus clavier), du côté libre de la ligne. */}
-                <span className="timeline-tip" aria-hidden="true">
-                  <strong>{event.champion.name}</strong>
-                  <span>{event.detail}</span>
-                  <em>{formatDateTime(event.at)}</em>
-                </span>
-              </li>
-            ))}
-          </ol>
+          <RunTimeline
+            events={timeline}
+            milestones={run.started ? (current.milestones ?? []) : []}
+            score={current.points ?? 0}
+          />
         )}
       </section>
 
@@ -3529,6 +3744,7 @@ type SyncOutcome = {
   exhausted: string[]; // champions devenus épuisés pendant cette synchro
   rested: string[]; // champions qui ne sont plus épuisés (fatigue retombée à 0)
   blocked: { name: string; at: number }[]; // parties non comptées : champion épuisé joué
+  steps: { at: number; delta: number }[]; // points de chaque partie comptée, dans l'ordre
 };
 
 // Rejoue les parties dans l'ordre : chaque champion présent à la fin d'une partie qu'il n'a pas
@@ -3563,6 +3779,7 @@ function applyMatches(
   const exhaustedNow = new Set<string>();
   const restedNow = new Set<string>();
   const blocked: { name: string; at: number }[] = [];
+  const steps: { at: number; delta: number }[] = [];
 
   for (const match of ordered) {
     const eligible = team.filter((champion) => match.playedAt > champion.syncedAt);
@@ -3586,6 +3803,7 @@ function applyMatches(
       continue;
     }
     counted += 1;
+    const pointsBefore = pointsTotal(points);
 
     // Série de victoires : à STREAK_FOR_REWARD, le joueur gagne un tirage aléatoire. La série
     // continue ensuite sans offrir d'autre tirage tant que celui-ci n'a pas été utilisé.
@@ -3649,6 +3867,7 @@ function applyMatches(
     if (match.win && !isSubstitute) {
       points.team += teamBonusPoints(team.filter((champion) => levelOf(champion) >= 2).length);
     }
+    steps.push({ at: match.playedAt, delta: pointsTotal(points) - pointsBefore });
     if (!team.length) break;
   }
 
@@ -3671,6 +3890,7 @@ function applyMatches(
     exhausted: team.filter((champion) => exhaustedNow.has(champion.id)).map((c) => c.name),
     rested: team.filter((champion) => restedNow.has(champion.id)).map((c) => c.name),
     blocked,
+    steps,
   };
 }
 
@@ -4270,6 +4490,7 @@ export default function App({ account }: { account: Account }) {
     lost: LostChampion[],
     pointsDelta: number,
     gamesDelta: number,
+    steps: { at: number; delta: number }[] = [{ at: Date.now(), delta: pointsDelta }],
   ) {
     const { run: currentRun, championCatalog: catalog } = latest.current;
     setInventory(next);
@@ -4285,7 +4506,10 @@ export default function App({ account }: { account: Account }) {
         const allLost = [...log.current.lost, ...lost];
         const points = Math.max(0, (log.current.points ?? 0) + pointsDelta);
         const games = (log.current.games ?? 0) + gamesDelta;
-        if (!ending) return { ...log, current: { ...log.current, lost: allLost, points, games } };
+        const milestones = addMilestones(log.current, steps);
+        if (!ending) {
+          return { ...log, current: { ...log.current, lost: allLost, points, games, milestones } };
+        }
         return {
           current: emptyCurrentRun(),
           history: [
@@ -4425,6 +4649,7 @@ export default function App({ account }: { account: Account }) {
         outcome.fled.map(({ champion, at, reason }) => toLost(champion, at, reason)),
         pointsTotal(outcome.points),
         outcome.counted,
+        outcome.steps,
       );
       // Série de victoires enregistrée, sauf si cette synchro a terminé la run.
       if (outcome.inventory.length) {

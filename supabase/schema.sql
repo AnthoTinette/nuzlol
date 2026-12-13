@@ -1,0 +1,122 @@
+-- Base de données Supabase de Nuzlol du pauvre.
+-- À coller une fois dans Supabase > SQL Editor > New query, puis « Run ».
+--
+-- Chaque joueur (compte Discord) a ses propres données : une ligne par clé
+-- (inventaire, run, journal des runs, roue, historique...), la valeur en JSON.
+-- La sécurité au niveau des lignes (RLS) garantit qu'un joueur ne lit et n'écrit que ses lignes.
+
+create table if not exists public.user_data (
+  user_id uuid not null references auth.users (id) on delete cascade default auth.uid(),
+  key text not null check (char_length(key) between 1 and 100),
+  value jsonb not null,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, key)
+);
+
+alter table public.user_data enable row level security;
+
+drop policy if exists "user_data_select_own" on public.user_data;
+create policy "user_data_select_own" on public.user_data
+  for select to authenticated using ((select auth.uid()) = user_id);
+
+drop policy if exists "user_data_insert_own" on public.user_data;
+create policy "user_data_insert_own" on public.user_data
+  for insert to authenticated with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_data_update_own" on public.user_data;
+create policy "user_data_update_own" on public.user_data
+  for update to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_data_delete_own" on public.user_data;
+create policy "user_data_delete_own" on public.user_data
+  for delete to authenticated using ((select auth.uid()) = user_id);
+
+-- Date de mise à jour tenue par la base.
+create or replace function public.touch_updated_at() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  new.updated_at = now();
+  return new;
+end;
+$$;
+
+drop trigger if exists user_data_touch on public.user_data;
+create trigger user_data_touch before update on public.user_data
+  for each row execute function public.touch_updated_at();
+
+-- Table de développement : même structure et mêmes règles que user_data.
+-- `npm run dev` écrit ici, la version en ligne dans user_data : les tests ne touchent pas aux vraies données.
+create table if not exists public.user_data_dev (like public.user_data including all);
+alter table public.user_data_dev
+  alter column user_id set default auth.uid(),
+  drop constraint if exists user_data_dev_user_id_fkey,
+  add constraint user_data_dev_user_id_fkey foreign key (user_id) references auth.users (id) on delete cascade;
+
+alter table public.user_data_dev enable row level security;
+
+drop policy if exists "user_data_dev_select_own" on public.user_data_dev;
+create policy "user_data_dev_select_own" on public.user_data_dev
+  for select to authenticated using ((select auth.uid()) = user_id);
+
+drop policy if exists "user_data_dev_insert_own" on public.user_data_dev;
+create policy "user_data_dev_insert_own" on public.user_data_dev
+  for insert to authenticated with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_data_dev_update_own" on public.user_data_dev;
+create policy "user_data_dev_update_own" on public.user_data_dev
+  for update to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "user_data_dev_delete_own" on public.user_data_dev;
+create policy "user_data_dev_delete_own" on public.user_data_dev
+  for delete to authenticated using ((select auth.uid()) = user_id);
+
+drop trigger if exists user_data_dev_touch on public.user_data_dev;
+create trigger user_data_dev_touch before update on public.user_data_dev
+  for each row execute function public.touch_updated_at();
+
+-- Réglages des règles du jeu, pour équilibrer à la main sans toucher au code.
+-- Modifie la colonne `value` dans Supabase > Table Editor > game_settings : la nouvelle valeur
+-- s'applique au prochain chargement de l'application. Une valeur hors limites est ignorée
+-- (la valeur par défaut du code est utilisée, avec un avertissement dans la console).
+-- Lecture pour tous ; aucune règle d'écriture : seuls le tableau de bord Supabase et le
+-- SQL Editor peuvent les modifier.
+create table if not exists public.game_settings (
+  key text primary key,
+  value numeric not null,
+  description text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+alter table public.game_settings enable row level security;
+
+drop policy if exists "game_settings_read" on public.game_settings;
+create policy "game_settings_read" on public.game_settings
+  for select to anon, authenticated using (true);
+
+drop trigger if exists game_settings_touch on public.game_settings;
+create trigger game_settings_touch before update on public.game_settings
+  for each row execute function public.touch_updated_at();
+
+-- Valeurs par défaut (n'écrase pas une valeur déjà modifiée).
+insert into public.game_settings (key, value, description) values
+  ('max_inventory_size', 6,    'Places dans l''équipe (entier, 1 à 12). Baisser en cours de run retire les derniers champions arrivés.'),
+  ('max_boredom',        6,    'Ennui auquel un champion s''enfuit : +1 par partie jouée sans lui (entier, 1 à 30).'),
+  ('max_fatigue',        5,    'Fatigue à partir de laquelle un champion est épuisé et injouable jusqu''à 0 (entier, 1 à 30).'),
+  ('fatigue_gain',       2,    'Fatigue gagnée par partie jouée d''affilée avec le même champion, dès la 2e (entier, 0 à 10).'),
+  ('fatigue_decay',      1,    'Fatigue perdue par partie jouée avec un autre champion (entier, 0 à 10).'),
+  ('win_points',         10,   'Points gagnés par victoire (entier, 0 à 1000).'),
+  ('loss_points',        10,   'Points perdus par défaite (entier, 0 à 1000).'),
+  ('level_base_points',  5,    'Points du passage au niveau 2 (0 à 1000).'),
+  ('level_growth',       1.25, 'Multiplicateur des points à chaque niveau suivant : 1 = constant, 1.25 = +25 % par niveau (1 à 3).'),
+  ('team_bonus_factor',  1,    'Multiplicateur du bonus d''équipe (1, 3, 6, 10… selon les champions niveau 2+) (0 à 20).'),
+  ('loss_value_share',   1,    'Part des points de niveaux perdue quand un champion sort : 1 = tout, 0.5 = la moitié (0 à 1).'),
+  ('kill_percent',       5,    'Part de la roue par kill sur un adversaire, en % (0 à 100).'),
+  ('assist_percent',     3,    'Part de la roue par assist, partagée entre les champions tués, en % (0 à 100).'),
+  ('wheel_spins',        1,    'Lancers de roue après une victoire (entier, 1 à 10).'),
+  ('mvp_wheel_spins',    2,    'Lancers de roue après une victoire MVP (entier, 1 à 10).'),
+  ('streak_for_reward',  3,    'Victoires d''affilée pour gagner un champion aléatoire (entier, 1 à 50).')
+on conflict (key) do nothing;

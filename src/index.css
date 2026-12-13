@@ -3651,26 +3651,84 @@ body.wheel-result-open #root {
   color: var(--red);
 }
 
+.timeline-frame {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.timeline-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 6px 0;
+  color: #82827d;
+  font-size: 11px;
+}
+
+.timeline-tools > span {
+  margin-right: auto;
+}
+
+.timeline-tools button {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.timeline-tools button:hover:not(:disabled) {
+  background: var(--paper-deep);
+}
+
+.timeline-tools button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.timeline-tools .timeline-fit {
+  font-size: 11px;
+}
+
+.timeline-tools b {
+  min-width: 34px;
+  color: var(--ink);
+  text-align: center;
+}
+
+/* Zone qui défile : on la fait glisser à la souris (ou au doigt, défilement natif). */
+.timeline-viewport {
+  overflow-x: auto;
+  overflow-y: hidden;
+  cursor: grab;
+  scrollbar-width: thin;
+  touch-action: pan-x;
+  user-select: none;
+}
+
+.timeline-viewport.dragging {
+  cursor: grabbing;
+}
+
+.timeline-viewport.dragging .timeline-tip {
+  display: none;
+}
+
 .timeline {
+  position: relative;
   list-style: none;
   margin: 0;
   padding: 0;
-  display: flex;
-  overflow-x: auto;
-  scrollbar-width: thin;
+  height: 236px;
 }
 
-.timeline li {
-  position: relative;
-  flex: 1 0 64px;
-  display: grid;
-  grid-template-rows: 96px 20px 96px;
-  justify-items: center;
-  outline: none;
-}
-
-/* Segments bout à bout : ils forment la ligne entière. */
-.timeline li::before {
+/* La ligne du temps, au milieu. */
+.timeline::before {
   content: "";
   position: absolute;
   left: 0;
@@ -3680,15 +3738,68 @@ body.wheel-result-open #root {
   background: var(--line);
 }
 
-.timeline li:first-child::before {
-  left: 50%;
+.timeline-event {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 64px;
+  margin-left: -32px;
+  display: grid;
+  grid-template-rows: 1fr 20px 1fr;
+  justify-items: center;
+  outline: none;
 }
 
-.timeline li:last-child::before {
-  right: 50%;
+/* Jalon de points : petit losange doré sur la ligne, avec le palier atteint juste en dessous. */
+.timeline-tick {
+  position: absolute;
+  z-index: 1;
+  top: calc(50% - 5px);
+  width: 0;
+  height: 10px;
 }
 
-.timeline img {
+.timeline-tick::before {
+  content: "";
+  position: absolute;
+  left: -5px;
+  width: 10px;
+  height: 10px;
+  background: #f2c14e;
+  box-shadow: 0 0 0 2px var(--paper), 0 0 0 3px #8b7041;
+  transform: rotate(45deg);
+}
+
+.timeline-tick span {
+  position: absolute;
+  top: 15px;
+  left: 0;
+  transform: translateX(-50%);
+  color: #8b7041;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.timeline-now {
+  position: absolute;
+  top: calc(50% - 14px);
+  height: 28px;
+  border-left: 2px dashed #82827d;
+}
+
+.timeline-now span {
+  position: absolute;
+  bottom: calc(100% + 2px);
+  left: 0;
+  transform: translateX(-50%);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.timeline-event img {
   grid-row: 1;
   align-self: end;
   width: 48px;
@@ -3701,13 +3812,13 @@ body.wheel-result-open #root {
   transition: transform 0.15s ease;
 }
 
-.timeline li.start img {
+.timeline-event.start img {
   width: 56px;
   height: 56px;
   border-color: #8b7041;
 }
 
-.timeline li.loss img {
+.timeline-event.loss img {
   grid-row: 3;
   align-self: start;
   margin: 4px 0 0;
@@ -3715,12 +3826,12 @@ body.wheel-result-open #root {
   filter: grayscale(0.75);
 }
 
-.timeline li:hover img,
-.timeline li:focus-visible img {
+.timeline-event:hover img,
+.timeline-event:focus-visible img {
   transform: scale(1.12);
 }
 
-.timeline li:focus-visible img {
+.timeline-event:focus-visible img {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
@@ -3735,11 +3846,11 @@ body.wheel-result-open #root {
   background: #547e73;
 }
 
-.timeline li.start .timeline-dot {
+.timeline-event.start .timeline-dot {
   background: #8b7041;
 }
 
-.timeline li.loss .timeline-dot {
+.timeline-event.loss .timeline-dot {
   background: var(--red);
 }
 
@@ -3766,27 +3877,27 @@ body.wheel-result-open #root {
 }
 
 /* Perte : portrait en bas, bulle en haut. */
-.timeline li.loss .timeline-tip {
+.timeline-event.loss .timeline-tip {
   top: auto;
   bottom: calc(50% + 12px);
 }
 
 /* Aux deux bouts, la bulle se cale sur le bord au lieu d'être centrée. */
-.timeline li:first-child .timeline-tip {
+.timeline-event.first .timeline-tip {
   left: 0;
   transform: none;
   text-align: left;
 }
 
-.timeline li:last-child .timeline-tip {
+.timeline-event.last .timeline-tip {
   left: auto;
   right: 0;
   transform: none;
   text-align: right;
 }
 
-.timeline li:hover .timeline-tip,
-.timeline li:focus-visible .timeline-tip {
+.timeline-event:hover .timeline-tip,
+.timeline-event:focus-visible .timeline-tip {
   opacity: 1;
 }
 
@@ -3798,11 +3909,11 @@ body.wheel-result-open #root {
   color: #777873;
 }
 
-.timeline li.start .timeline-tip span {
+.timeline-event.start .timeline-tip span {
   color: #8b7041;
 }
 
-.timeline li.loss .timeline-tip span {
+.timeline-event.loss .timeline-tip span {
   color: var(--red);
 }
 
@@ -4130,4 +4241,53 @@ body.wheel-result-open #root {
   .nav-links button:not(.active) .nav-label {
     display: none;
   }
+}
+
+/* Fond de la timeline : une teinte par centaine de points, du blanc cassé (0-99) vers un rouge
+   de plus en plus foncé (600 et plus) : la difficulté monte avec le score. */
+.timeline {
+  isolation: isolate; /* les bandes (z-index -1) restent derrière la ligne et les portraits */
+}
+
+.timeline-band {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+.timeline-band.band-0 {
+  background: #f4f1ea;
+}
+
+.timeline-band.band-1 {
+  background: #f1e4d9;
+}
+
+.timeline-band.band-2 {
+  background: #edd3c6;
+}
+
+.timeline-band.band-3 {
+  background: #e4b5a6;
+}
+
+.timeline-band.band-4 {
+  background: #d38b7a;
+}
+
+.timeline-band.band-5 {
+  background: #b65a4b;
+}
+
+.timeline-band.band-6 {
+  background: #8a2e26;
+}
+
+/* Sur les fonds foncés, les étiquettes gardent un fond clair pour rester lisibles. */
+.timeline-tick span,
+.timeline-now span {
+  padding: 1px 5px;
+  background: var(--paper);
 }

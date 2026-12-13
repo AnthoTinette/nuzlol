@@ -73,7 +73,12 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
         lost(lostA, now - 2 * DAY, 3, 6, "defeat", runStart + 5 * HOUR),
         lost(lostB, now - DAY, 2, 3, "fled", runStart + 20 * HOUR),
       ],
-      points: 58,
+      points: 236,
+      // Paliers de 100 points atteints pendant la run.
+      milestones: [
+        { points: 100, at: runStart + 30 * HOUR },
+        { points: 200, at: now - 20 * HOUR },
+      ],
       games: 14,
       winStreak: 2, // une victoire de plus déclenche le tirage de récompense
       streakReward: false,
