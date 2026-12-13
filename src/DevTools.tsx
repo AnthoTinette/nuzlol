@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { lossPenalty } from "./settings";
 import { cloudStorage, flush, getSaveStatus, storedKeys, TABLE } from "./storage";
 
 // Outils de développement, affichés seulement avec `npm run dev` (import.meta.env.DEV).
@@ -8,13 +9,6 @@ type Champion = { id: string; name: string; title: string; color: string };
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
-// Mêmes règles que dans App.tsx : points rapportés par les niveaux d'un champion.
-const levelUpPoints = (level: number) => (level < 2 ? 0 : Math.round(5 * 1.25 ** (level - 2)));
-const championValue = (level: number) => {
-  let total = 0;
-  for (let step = 2; step <= level; step += 1) total += levelUpPoints(step);
-  return total;
-};
 
 function shuffle<T>(items: T[]) {
   const copy = [...items];
@@ -33,8 +27,8 @@ function lost(
   level: number,
   games: number,
   reason: "removed" | "fled" | "defeat" | "overexposed",
+  addedAt?: number,
 ) {
-  const value = championValue(level);
   return {
     ...plain(champion),
     quantity: 1,
@@ -43,7 +37,8 @@ function lost(
     games,
     wins: level - 1,
     reason,
-    penalty: value,
+    penalty: lossPenalty(level),
+    ...(addedAt ? { addedAt } : {}),
   };
 }
 
@@ -56,19 +51,28 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
   const runStart = now - 3 * DAY;
 
   const inventory = [
-    // Niveau 4, fatigué : la prochaine partie d'affilée le fait supprimer.
-    { ...plain(a), quantity: 2, wins: 3, games: 5, boredom: 0, streak: 3, overexposure: 4 },
-    { ...plain(b), quantity: 1, wins: 1, games: 3, boredom: 2, streak: 0, overexposure: 0 },
+    // Niveau 4, fatigué : une partie de plus d'affilée et il est épuisé.
+    { ...plain(a), quantity: 1, wins: 3, games: 5, boredom: 0, streak: 3, overexposure: 4 },
+    // Épuisé : injouable tant que sa fatigue n'est pas retombée à 0.
+    { ...plain(b), quantity: 1, wins: 1, games: 3, boredom: 2, streak: 0, overexposure: 3, exhausted: true },
     // Presque à bout d'ennui : il fuit s'il n'est pas joué à la prochaine partie.
     { ...plain(c), quantity: 1, wins: 0, games: 1, boredom: 5, streak: 0, overexposure: 0 },
     { ...plain(d), quantity: 1, wins: 0, games: 0, boredom: 0, streak: 0, overexposure: 0 },
-  ].map((champion) => ({ ...champion, addedAt: runStart, syncedAt }));
+  ].map((champion, index) => ({
+    ...champion,
+    // Starter au début de la run, puis une capture toutes les ~14 h : la timeline s'étale.
+    addedAt: runStart + index * 14 * HOUR,
+    syncedAt,
+  }));
 
   const runLog = {
     current: {
       startedAt: runStart,
       starter: plain(a),
-      lost: [lost(lostA, now - 2 * DAY, 3, 6, "defeat"), lost(lostB, now - DAY, 2, 3, "fled")],
+      lost: [
+        lost(lostA, now - 2 * DAY, 3, 6, "defeat", runStart + 5 * HOUR),
+        lost(lostB, now - DAY, 2, 3, "fled", runStart + 20 * HOUR),
+      ],
       points: 58,
       games: 14,
       winStreak: 2, // une victoire de plus déclenche le tirage de récompense

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase, supabaseConfigured } from "./supabase";
+import { loadGameSettings } from "./settings";
 import { clearUserData, loadUserData } from "./storage";
 
 export type Account = { name: string; avatarUrl: string | null; signOut: () => Promise<void> };
@@ -71,7 +72,8 @@ export function AuthGate({ children }: { children: (account: Account) => ReactNo
     }
     let cancelled = false;
     setError("");
-    loadUserData(userId)
+    // Les réglages du jeu (table game_settings) sont chargés avant d'afficher l'application.
+    Promise.all([loadUserData(userId), loadGameSettings()])
       .then(() => !cancelled && setReady(true))
       .catch((caught) => {
         console.error(caught);

@@ -3,6 +3,25 @@ import type { Account } from "./AuthGate";
 import { cloudStorage, getSaveStatus, onSaveStatus, type SaveStatus } from "./storage";
 import { createPortal } from "react-dom";
 import DevTools from "./DevTools";
+import {
+  ASSIST_PERCENT,
+  KILL_PERCENT,
+  LOSS_POINTS,
+  MAX_BOREDOM,
+  MAX_INVENTORY_SIZE,
+  MAX_OVEREXPOSURE,
+  MVP_WHEEL_SPINS,
+  OVEREXPOSURE_DECAY,
+  OVEREXPOSURE_GAIN,
+  STREAK_FOR_REWARD,
+  WHEEL_SPINS,
+  WIN_POINTS,
+  championValue,
+  levelUpPoints,
+  lossPenalty,
+  overexposureAtRisk,
+  teamBonusPoints,
+} from "./settings";
 
 type Champion = {
   id: string;
@@ -18,7 +37,8 @@ type InventoryChampion = Champion & {
   games: number; // parties jouées avec lui depuis son arrivée
   boredom: number; // ennui de 0 à MAX_BOREDOM : +1 par game sans le jouer
   streak: number; // parties jouées d'affilée avec lui, 0 dès qu'un autre est joué
-  overexposure: number; // fatigue de 0 à MAX_OVEREXPOSURE
+  overexposure: number; // fatigue, épuisé à partir de MAX_OVEREXPOSURE
+  exhausted?: boolean; // épuisé : injouable tant que la fatigue n'est pas retombée à 0
   addedAt: number; // arrivée dans l'équipe (timestamp)
   syncedAt: number; // fin de la dernière partie prise en compte (timestamp)
 };
@@ -80,42 +100,31 @@ async function fetchChampions(signal?: AbortSignal): Promise<Champion[]> {
     .sort((first, second) => first.name.localeCompare(second.name, "fr"));
 }
 
-const MAX_INVENTORY_SIZE = 6;
-// À ce niveau d'ennui, le champion s'enfuit de l'équipe.
-const MAX_BOREDOM = 6;
-// Fatigue : +2 à chaque partie jouée d'affilée avec le champion (à partir de la 2e), −1 à
-// chaque partie jouée avec un autre. Au-delà de MAX_OVEREXPOSURE, le champion est supprimé.
-const MAX_OVEREXPOSURE = 6;
-const OVEREXPOSURE_GAIN = 2;
-const OVEREXPOSURE_DECAY = 1;
-// La prochaine partie d'affilée ferait dépasser la limite : le champion est en danger.
-const overexposureAtRisk = (overexposure: number) =>
-  overexposure + OVEREXPOSURE_GAIN > MAX_OVEREXPOSURE;
+// Les règles chiffrées (taille d'équipe, ennui, fatigue, points, roue…) sont dans settings.ts et
+// se règlent dans Supabase (table game_settings).
+
+// Champions qu'on a le droit de jouer : les non épuisés. Exceptions : le dernier champion de
+// l'équipe reste jouable, et si toute l'équipe est épuisée, les moins fatigués le sont.
+function playableIds(team: { id: string; overexposure: number; exhausted?: boolean }[]) {
+  if (team.length <= 1) return new Set(team.map((champion) => champion.id));
+  const rested = team.filter((champion) => !champion.exhausted);
+  if (rested.length) return new Set(rested.map((champion) => champion.id));
+  const least = Math.min(...team.map((champion) => champion.overexposure));
+  return new Set(
+    team.filter((champion) => champion.overexposure === least).map((champion) => champion.id),
+  );
+}
 
 // Le niveau monte d'un cran à chaque partie gagnée avec le champion.
 const levelOf = (champion: { wins: number }) => 1 + champion.wins;
 
 // ---------- Points de run ----------
-// Victoire +10, défaite -10. Chaque montée de niveau rapporte un peu plus que la précédente
-// (croissance exponentielle douce, ×1,25 par niveau : 5, 6, 8, 10, 12, 15, 19…). À chaque victoire, le bonus d'équipe
-// dépend du nombre de champions montés (niveau 2 ou plus) et grandit plus vite que ce nombre
-// (1, 3, 6, 10, 15, 21) : faire tourner l'équipe rapporte bien plus que jouer un ou deux champions.
-// Un champion qui sort de l'équipe (défaite, fuite, fatigue, suppression) fait perdre tous les
-// points que ses niveaux ont rapportés. Le score ne descend jamais sous 0.
-const WIN_POINTS = 10;
-const LOSS_POINTS = 10;
-const LEVEL_BASE_POINTS = 5; // points du passage au niveau 2
-const LEVEL_GROWTH = 1.25; // chaque niveau suivant rapporte 25 % de plus
-const levelUpPoints = (level: number) =>
-  level < 2 ? 0 : Math.round(LEVEL_BASE_POINTS * LEVEL_GROWTH ** (level - 2));
-const teamBonusPoints = (leveledChampions: number) =>
-  (leveledChampions * (leveledChampions + 1)) / 2;
-const championValue = (level: number) => {
-  let total = 0;
-  for (let step = 2; step <= level; step += 1) total += levelUpPoints(step);
-  return total;
-};
-const lossPenalty = (level: number) => championValue(level);
+// Victoire et défaite rapportent ou coûtent un nombre fixe de points. Chaque montée de niveau
+// rapporte un peu plus que la précédente (croissance exponentielle douce). À chaque victoire, le
+// bonus d'équipe dépend du nombre de champions montés (niveau 2 ou plus) et grandit plus vite que
+// ce nombre : faire tourner l'équipe rapporte bien plus que jouer un ou deux champions. Un champion
+// qui sort de l'équipe fait perdre les points que ses niveaux ont rapportés. Le score ne descend
+// jamais sous 0. Valeurs et formules : settings.ts.
 
 const signed = (value: number) => `${value < 0 ? "−" : "+"}${Math.abs(value)}`;
 const formatGames = (value: number) => `${value} partie${value > 1 ? "s" : ""}`;
@@ -146,7 +155,9 @@ function limitInventory(items: StoredInventoryChampion[]): InventoryChampion[] {
   let remaining = MAX_INVENTORY_SIZE;
   return items.reduce<InventoryChampion[]>((limited, item) => {
     if (remaining <= 0) return limited;
-    const quantity = Math.min(Math.max(item.quantity || 1, 1), remaining);
+    // Un champion ne peut être qu'une fois dans l'équipe (les anciens doublons sont ramenés à 1).
+    if (limited.some((other) => other.id === item.id)) return limited;
+    const quantity = 1;
     const addedAt = item.addedAt ?? now;
     limited.push({
       ...item,
@@ -155,7 +166,9 @@ function limitInventory(items: StoredInventoryChampion[]): InventoryChampion[] {
       games: Math.max(item.games ?? 0, 0),
       boredom: Math.min(Math.max(item.boredom ?? 0, 0), MAX_BOREDOM - 1),
       streak: Math.max(item.streak ?? 0, 0),
-      overexposure: Math.min(Math.max(item.overexposure ?? 0, 0), MAX_OVEREXPOSURE),
+      // Joué en dernier recours, un champion épuisé peut dépasser MAX_OVEREXPOSURE.
+      overexposure: Math.min(Math.max(item.overexposure ?? 0, 0), 99),
+      exhausted: item.exhausted ?? (item.overexposure ?? 0) >= MAX_OVEREXPOSURE,
       addedAt,
       syncedAt: item.syncedAt ?? addedAt,
     });
@@ -181,6 +194,7 @@ function Icon({
     | "flag"
     | "star"
     | "trophy"
+    | "grid"
     | "sync";
   size?: number;
 }) {
@@ -230,6 +244,14 @@ function Icon({
         <path d="M20 20v-4h-4" />
       </>
     ),
+    grid: (
+      <>
+        <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+        <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+        <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+        <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+      </>
+    ),
     check: <path d="m5 12 4 4L19 6" />,
     close: <path d="m6 6 12 12M18 6 6 18" />,
     trash: (
@@ -264,6 +286,8 @@ type CardProgress = {
   overexposure: number;
   streak: number;
   favorite: boolean;
+  exhausted?: boolean;
+  playable?: boolean; // faux : épuisé, il ne peut pas être joué
 };
 
 function ChampionCard({
@@ -299,7 +323,9 @@ function ChampionCard({
     <article
       className={`champion-card reveal-card ${compact ? "compact" : ""} ${
         selectable ? "selectable" : ""
-      } ${locked ? "locked" : ""} ${starter ? "starter" : ""} ${selectionState ?? ""}`}
+      } ${locked ? "locked" : ""} ${starter ? "starter" : ""} ${
+        progress?.exhausted && progress.playable === false ? "exhausted" : ""
+      } ${selectionState ?? ""}`}
       style={{ "--delay": `${index * 90}ms`, "--accent": champion.color } as React.CSSProperties}
       onClick={selectable && !locked && !selectionState ? onSelect : undefined}
       onKeyDown={handleKeyDown}
@@ -315,6 +341,18 @@ function ChampionCard({
         <div className="starter-tag" title="Champion starter de la run">
           <Icon name="star" size={11} />
           STARTER
+        </div>
+      )}
+      {progress?.exhausted && (
+        <div
+          className={`exhausted-tag ${progress.playable ? "allowed" : ""}`}
+          title={
+            progress.playable
+              ? "Épuisé, mais jouable : c'est ton dernier recours"
+              : "Épuisé : injouable tant que sa fatigue n'est pas retombée à 0"
+          }
+        >
+          {progress.playable ? "ÉPUISÉ · JOUABLE" : "ÉPUISÉ"}
         </div>
       )}
       <div className="card-copy">
@@ -345,13 +383,16 @@ function ChampionCard({
             </div>
             <div
               className={`boredom overexposure ${
-                progress.streak > 0 && overexposureAtRisk(progress.overexposure) ? "high" : ""
+                progress.exhausted ||
+                (progress.streak > 0 && overexposureAtRisk(progress.overexposure))
+                  ? "high"
+                  : ""
               }`}
               role="img"
-              aria-label={`Fatigue ${progress.overexposure} sur ${MAX_OVEREXPOSURE}`}
-              title={`Fatigue ${progress.overexposure}/${MAX_OVEREXPOSURE} : +${OVEREXPOSURE_GAIN} par game jouée avec lui d'affilée (dès la 2e), −${OVEREXPOSURE_DECAY} par game avec un autre champion. Au-delà de ${MAX_OVEREXPOSURE} : supprimé`}
+              aria-label={`Fatigue ${progress.overexposure} sur ${MAX_OVEREXPOSURE}${progress.exhausted ? ", épuisé" : ""}`}
+              title={`Fatigue ${progress.overexposure}/${MAX_OVEREXPOSURE} : +${OVEREXPOSURE_GAIN} par game jouée avec lui d'affilée (dès la 2e), −${OVEREXPOSURE_DECAY} par game avec un autre champion. À ${MAX_OVEREXPOSURE} : épuisé, injouable jusqu'à ce que la fatigue retombe à 0`}
             >
-              <em>Fatigue</em>
+              <em>{progress.exhausted ? "Épuisé" : "Fatigue"}</em>
               {Array.from({ length: MAX_OVEREXPOSURE }, (_, step) => (
                 <i key={step} className={step < progress.overexposure ? "on" : ""} />
               ))}
@@ -689,7 +730,7 @@ function WheelResultDialog({
   onClose,
 }: {
   winner: WheelWinner;
-  feedback: "" | "added" | "full" | "no-run";
+  feedback: "" | "added" | "full" | "no-run" | "owned";
   onAdd: () => void;
   // Présent seulement si le joueur était MVP et n'a pas encore gardé ce tirage.
   onReroll?: () => void;
@@ -765,6 +806,11 @@ function WheelResultDialog({
             Ton équipe est complète. Supprime un champion pour libérer une place.
           </p>
         )}
+        {feedback === "owned" && (
+          <p className="inventory-notice">
+            {winner.champion?.name} est déjà dans ton équipe : pas de capture.
+          </p>
+        )}
         {feedback === "no-run" && (
           <p className="inventory-notice">
             Aucune run en cours. Choisis d'abord ton starter dans l'onglet Tirage.
@@ -793,7 +839,7 @@ function ChampionWheel({
 }: {
   catalog: Champion[];
   catalogLoading: boolean;
-  onAddToInventory: (champion: Champion) => "added" | "full" | "no-run";
+  onAddToInventory: (champion: Champion) => "added" | "full" | "no-run" | "owned";
   team: InventoryChampion[];
   // Équipe complète : la roue est bloquée tant qu'aucune place n'est libérée.
   teamFull: boolean;
@@ -806,7 +852,7 @@ function ChampionWheel({
   const [rotation, setRotation] = useState(0);
   const [spinning, setSpinning] = useState(false);
   const [winner, setWinner] = useState<WheelWinner | null>(null);
-  const [feedback, setFeedback] = useState<"" | "added" | "full" | "no-run">("");
+  const [feedback, setFeedback] = useState<"" | "added" | "full" | "no-run" | "owned">("");
   const pendingWinner = useRef<WheelWinner | null>(null);
   const [spins, setSpins] = useState<WheelSpins | null>(loadWheelSpins);
   const spinsLeft = spins ? Math.max(spins.allowed - spins.used, 0) : Infinity;
@@ -1608,8 +1654,6 @@ function loadStoredHistory(): StoredHistory {
 // ---------- Roue : mise à jour après une victoire ----------
 
 const WHEEL_SEEN_KEY = "rift-vault-wheel-seen";
-const KILL_PERCENT = 5;
-const ASSIST_PERCENT = 3;
 const MISS_ENTRY_NAME = "Dans le cul";
 
 type WheelNotice = { title: string; lines: string[] };
@@ -1699,14 +1743,16 @@ function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNoti
     return null;
   }
   const isMvp = match.rating?.badge === "MVP";
-  saveWheelSpins({ matchId: String(match.id), allowed: isMvp ? 2 : 1, used: 0 });
+  saveWheelSpins({ matchId: String(match.id), allowed: isMvp ? MVP_WHEEL_SPINS : WHEEL_SPINS, used: 0 });
   return {
     title: "Roue mise à jour",
     lines: [
       `Victoire avec ${match.championName} : ${entries
         .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
         .join(" · ")}`,
-      isMvp ? "MVP de la partie : 2 lancers de roue." : "1 seul lancer de roue.",
+      isMvp
+        ? `MVP de la partie : ${MVP_WHEEL_SPINS} lancer${MVP_WHEEL_SPINS > 1 ? "s" : ""} de roue.`
+        : `${WHEEL_SPINS} lancer${WHEEL_SPINS > 1 ? "s" : ""} de roue.`,
     ],
   };
 }
@@ -1807,7 +1853,9 @@ function FillWheelDialog({
         </ul>
 
         <p className="wheel-hint">
-          {isMvp ? "MVP de la partie : 2 lancers." : "1 lancer."} La roue actuelle et ses lancers
+          {isMvp
+            ? `MVP de la partie : ${MVP_WHEEL_SPINS} lancer${MVP_WHEEL_SPINS > 1 ? "s" : ""}.`
+            : `${WHEEL_SPINS} lancer${WHEEL_SPINS > 1 ? "s" : ""}.`} La roue actuelle et ses lancers
           restants seront remplacés.
         </p>
         <button className="primary-button" onClick={onConfirm}>
@@ -2440,6 +2488,7 @@ type LostChampion = Champion & {
   wins?: number;
   reason?: "removed" | "fled" | "defeat" | "overexposed";
   penalty?: number; // points perdus avec ce champion
+  addedAt?: number; // arrivée dans l'équipe ; absent des pertes plus anciennes (timeline du dashboard)
 };
 
 function toLost(
@@ -2459,6 +2508,7 @@ function toLost(
     wins: champion.wins,
     reason,
     penalty: lossPenalty(levelOf(champion)),
+    addedAt: champion.addedAt,
   };
 }
 type CurrentRun = {
@@ -2493,8 +2543,6 @@ const emptyCurrentRun = (): CurrentRun => ({
   streakReward: false,
 });
 
-// Victoires d'affilée nécessaires pour gagner le tirage d'un champion aléatoire.
-const STREAK_FOR_REWARD = 3;
 
 function loadRunLog(): RunLog {
   const empty = { current: emptyCurrentRun(), history: [] };
@@ -2760,6 +2808,506 @@ function HallOfFame({ entries }: { entries: HallOfFameEntry[] }) {
   );
 }
 
+// ---------- Dashboard ----------
+// Vue d'ensemble de la run en cours : chiffres clés, timeline des captures et pertes, équipe,
+// classement et dernières parties.
+
+type TimelineEvent = {
+  at: number;
+  kind: "start" | "capture" | "loss";
+  champion: Champion;
+  detail: string;
+};
+
+const lossReasonLabel: Record<string, string> = {
+  defeat: "Perdu sur une défaite",
+  fled: "S'est enfui (ennui)",
+  overexposed: "Supprimé (fatigue)",
+  removed: "Retiré de l'équipe",
+};
+
+function buildTimeline(current: CurrentRun, inventory: InventoryChampion[]): TimelineEvent[] {
+  const events: TimelineEvent[] = [];
+  const starterId = current.starter?.id;
+  if (current.startedAt && current.starter) {
+    events.push({
+      at: current.startedAt,
+      kind: "start",
+      champion: current.starter,
+      detail: "Starter · début de la run",
+    });
+  }
+  // Le starter arrive en même temps que la run : on ne le compte pas deux fois.
+  const isStarter = (id: string, addedAt?: number) =>
+    id === starterId &&
+    addedAt !== undefined &&
+    current.startedAt !== null &&
+    Math.abs(addedAt - current.startedAt) < 60_000;
+  for (const champion of inventory) {
+    if (isStarter(champion.id, champion.addedAt)) continue;
+    if (current.startedAt && champion.addedAt < current.startedAt) continue;
+    events.push({
+      at: champion.addedAt,
+      kind: "capture",
+      champion,
+      detail: champion.quantity > 1 ? `Capturé · ×${champion.quantity}` : "Capturé",
+    });
+  }
+  for (const champion of current.lost) {
+    // Pertes enregistrées depuis cette version : on connaît aussi la date de capture.
+    if (champion.addedAt && !isStarter(champion.id, champion.addedAt)) {
+      events.push({ at: champion.addedAt, kind: "capture", champion, detail: "Capturé" });
+    }
+    events.push({
+      at: champion.lostAt,
+      kind: "loss",
+      champion,
+      detail: [
+        lossReasonLabel[champion.reason ?? "removed"],
+        champion.level ? `niv. ${champion.level}` : null,
+        champion.penalty ? `${signed(-champion.penalty)} pts` : null,
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    });
+  }
+  return events.sort((first, second) => first.at - second.at);
+}
+
+function useLeaderboard() {
+  const [players, setPlayers] = useState<RankedPlayer[] | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!RIOT_PROXY_URL) return;
+    const controller = new AbortController();
+    fetch(new URL("leaderboard", RIOT_PROXY_URL), { signal: controller.signal })
+      .then((response) => {
+        if (!response.ok) throw new Error(String(response.status));
+        return response.json() as Promise<{ players: RankedPlayer[] }>;
+      })
+      .then((data) => setPlayers(data.players))
+      .catch((caught) => {
+        if (!(caught instanceof DOMException && caught.name === "AbortError")) setError(true);
+      });
+    return () => controller.abort();
+  }, []);
+  return { players, error };
+}
+
+// Règles détaillées, ouvertes depuis le tableau de bord. Les chiffres viennent des constantes du
+// jeu : la popup reste juste si on change un réglage.
+function RulesDialog({ onClose }: { onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  // Rendue dans <body>, comme les autres popups (la page animée décalerait le position: fixed).
+  return createPortal(
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal rules-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="rules-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+        <div className="eyebrow">
+          <Icon name="flag" size={16} />
+          RÈGLES DU CHALLENGE
+        </div>
+        <h2 id="rules-title">Une seule vie.</h2>
+
+        <div className="rules-body">
+          <section>
+            <h3>La run</h3>
+            <ul>
+              <li>
+                Tu choisis un <b>starter</b> dans l'onglet Tirage : il lance la run.
+              </li>
+              <li>
+                L'équipe compte <b>{MAX_INVENTORY_SIZE} places</b>, et chaque champion ne peut y
+                être qu'une fois.
+              </li>
+              <li>
+                Quand l'équipe est vide, <b>la run est terminée</b> et une nouvelle peut commencer.
+              </li>
+              <li>
+                Seules comptent les parties <b>normales, classées et rapides</b> jouées avec un
+                champion de l'équipe (ou avec le remplaçant). Les remakes, l'ARAM et les modes
+                spéciaux sont ignorés.
+              </li>
+            </ul>
+          </section>
+
+          <section>
+            <h3>Tes champions</h3>
+            <ul>
+              <li>
+                <b>Victoire</b> : le champion joué gagne un niveau.
+              </li>
+              <li>
+                <b>Défaite</b> : le champion joué est perdu.
+              </li>
+              <li>
+                <b>Ennui</b> : +1 pour chaque champion de l'équipe à chaque partie jouée sans lui,
+                remis à 0 quand tu le joues. À {MAX_BOREDOM}, il s'enfuit.
+              </li>
+              <li>
+                <b>Fatigue</b> : +{OVEREXPOSURE_GAIN} par partie jouée d'affilée avec le même
+                champion (dès la 2e), −{OVEREXPOSURE_DECAY} par partie avec un autre.
+              </li>
+              <li>
+                <b>Épuisé</b> : à {MAX_OVEREXPOSURE} de fatigue ou plus, le champion ne peut plus
+                être joué jusqu'à ce que sa fatigue retombe à 0, sauf s'il est le dernier de
+                l'équipe. Si toute l'équipe est épuisée, c'est le moins fatigué qui peut être joué.
+                Une partie jouée avec un champion injouable n'est pas comptée.
+              </li>
+            </ul>
+          </section>
+
+          <section>
+            <h3>Capturer des champions</h3>
+            <ul>
+              <li>
+                Après une victoire, la <b>roue</b> se remplit avec les adversaires tués :{" "}
+                {KILL_PERCENT} % par kill, plus {ASSIST_PERCENT} % par assist partagés entre eux. Le
+                reste va à « {MISS_ENTRY_NAME} » (pas de capture).
+              </li>
+              <li>
+                <b>
+                  {WHEEL_SPINS} lancer{WHEEL_SPINS > 1 ? "s" : ""}
+                </b>{" "}
+                par victoire, <b>{MVP_WHEEL_SPINS}</b> si tu es MVP. Le champion tiré rejoint
+                l'équipe. Un champion déjà dans l'équipe ne peut pas être capturé. Équipe complète :
+                pas de lancer.
+              </li>
+              <li>
+                <b>{STREAK_FOR_REWARD} victoires d'affilée</b> : un champion aléatoire rejoint
+                l'équipe.
+              </li>
+              <li>
+                <b>Champion indisponible</b> (déjà pris dans la partie) : tire un remplaçant dans
+                l'onglet Roue, valable pour une seule partie. Elle rapporte ou coûte{" "}
+                {WIN_POINTS} points, fait s'ennuyer l'équipe et compte pour la roue, sans niveau ni
+                bonus d'équipe.
+              </li>
+            </ul>
+          </section>
+
+          <section>
+            <h3>Les points</h3>
+            <ul>
+              <li>
+                <b>{signed(WIN_POINTS)}</b> par victoire, <b>{signed(-LOSS_POINTS)}</b> par défaite.
+              </li>
+              <li>
+                <b>Montée de niveau</b> : de plus en plus de points à chaque niveau (niveaux 2 à 8 :{" "}
+                {[2, 3, 4, 5, 6, 7, 8].map(levelUpPoints).join(", ")}…).
+              </li>
+              <li>
+                <b>Bonus d'équipe</b> à chaque victoire, selon le nombre de champions de niveau 2
+                ou plus :{" "}
+                {Array.from({ length: MAX_INVENTORY_SIZE }, (_, index) => index + 1)
+                  .map((count) => `${count} → ${signed(teamBonusPoints(count))}`)
+                  .join(", ")}
+                .
+              </li>
+              <li>
+                <b>Champion qui sort de l'équipe</b> (défaite, fuite, suppression) : tu
+                perds tous les points que ses niveaux ont rapportés.
+              </li>
+              <li>Le score d'une run ne descend jamais sous 0.</li>
+            </ul>
+          </section>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function DashboardPage({
+  run,
+  log,
+  inventory,
+  catalog,
+  myKey,
+  historyVersion,
+  onNavigate,
+}: {
+  run: RunState;
+  log: RunLog;
+  inventory: InventoryChampion[];
+  catalog: Champion[];
+  myKey: string | null;
+  historyVersion: number;
+  onNavigate: (page: "draw" | "history" | "ranking" | "runs" | "inventory") => void;
+}) {
+  const { current, history } = log;
+  const timeline = run.started ? buildTimeline(current, inventory) : [];
+  const { players, error: rankingError } = useLeaderboard();
+  // L'historique enregistré change à chaque synchro (historyVersion).
+  const stored = useMemo(() => loadStoredHistory(), [historyVersion]);
+  const since = run.started ? (current.startedAt ?? 0) : Infinity;
+  const runMatches = (stored.result?.matches ?? []).filter(
+    (match) => !match.remake && match.playedAt >= since,
+  );
+  const wins = runMatches.filter((match) => match.win).length;
+  const bestScore = Math.max(current.points ?? 0, ...history.map((record) => record.points ?? 0));
+  const myIndex =
+    players?.findIndex(
+      (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
+    ) ?? -1;
+  const findChampion = (id: string) =>
+    catalog.find((champion) => normalize(champion.id) === normalize(id));
+  const championName = (id: string) => findChampion(id)?.name ?? id;
+  const championId = (id: string) => findChampion(id)?.id ?? id;
+  const teamSize = inventory.reduce((total, item) => total + item.quantity, 0);
+  const playable = playableIds(inventory);
+  const arrivals = timeline.filter((event) => event.kind !== "loss").length;
+  const [rulesOpen, setRulesOpen] = useState(false);
+  // La timeline défile vers la droite : on l'ouvre sur les événements les plus récents.
+  const timelineRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    const element = timelineRef.current;
+    if (element) element.scrollLeft = element.scrollWidth;
+  }, [timeline.length]);
+
+  return (
+    <section className="history-page dashboard-page page-enter">
+      <header className="inventory-header">
+        <div>
+          <div className="eyebrow">
+            <Icon name="grid" size={16} />
+            TABLEAU DE BORD
+          </div>
+          <h1>{run.started ? `Run ${run.number}` : "Aucune run en cours"}</h1>
+          <p>
+            {run.started
+              ? `${current.startedAt ? `Lancée le ${formatDateTime(current.startedAt)} (il y a ${formatSpan(Date.now() - current.startedAt)})` : "Date de début inconnue"}${current.starter ? ` · Starter : ${current.starter.name}` : ""}`
+              : `Choisis un starter dans l'onglet Tirage pour lancer la run ${run.number}.`}
+          </p>
+        </div>
+        <div className="inventory-actions">
+          <button className="secondary-button" onClick={() => setRulesOpen(true)}>
+            <Icon name="flag" size={18} />
+            Règles
+          </button>
+          {!run.started && (
+            <button className="primary-button" onClick={() => onNavigate("draw")}>
+              <Icon name="dice" size={18} />
+              Choisir un starter
+            </button>
+          )}
+        </div>
+      </header>
+      {rulesOpen && <RulesDialog onClose={() => setRulesOpen(false)} />}
+
+      <section className="dashboard-timeline" aria-label="Timeline des captures et pertes">
+        <p className="dashboard-timeline-meta">
+          <span className="legend capture">
+            {arrivals} arrivée{arrivals > 1 ? "s" : ""}
+          </span>
+          <span className="legend loss">
+            {current.lost.length} perte{current.lost.length > 1 ? "s" : ""}
+          </span>
+        </p>
+        {timeline.length === 0 ? (
+          <p className="runlog-empty">Rien pour l'instant : la timeline démarre avec le starter.</p>
+        ) : (
+          <ol className="timeline" ref={timelineRef}>
+            {timeline.map((event, index) => (
+              <li
+                key={`${event.kind}-${event.champion.id}-${event.at}-${index}`}
+                className={event.kind}
+                tabIndex={0}
+                aria-label={`${event.champion.name} · ${event.detail} · ${formatDateTime(event.at)}`}
+              >
+                <img src={imageUrl(event.champion.id)} alt="" loading="lazy" />
+                <span className="timeline-dot" aria-hidden="true" />
+                {/* Détail au survol (ou au focus clavier), du côté libre de la ligne. */}
+                <span className="timeline-tip" aria-hidden="true">
+                  <strong>{event.champion.name}</strong>
+                  <span>{event.detail}</span>
+                  <em>{formatDateTime(event.at)}</em>
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+
+      <div className="history-summary dashboard-kpis">
+        <div>
+          <span>Points</span>
+          <strong>{run.started ? (current.points ?? 0) : "–"}</strong>
+        </div>
+        <div>
+          <span>Parties comptées</span>
+          <strong>{run.started ? (current.games ?? 0) : "–"}</strong>
+        </div>
+        <div>
+          <span>Série de victoires</span>
+          <strong>
+            {run.started ? (current.winStreak ?? 0) : "–"}
+            {run.started && current.streakReward && <small> · tirage gagné</small>}
+          </strong>
+        </div>
+        <div>
+          <span>Classement</span>
+          <strong>
+            {myIndex >= 0 ? `${myIndex + 1}${myIndex === 0 ? "er" : "e"}` : "–"}
+            {players && myIndex >= 0 && <small> / {players.length}</small>}
+          </strong>
+        </div>
+        <div>
+          <span>Meilleur score</span>
+          <strong>{bestScore}</strong>
+        </div>
+      </div>
+
+      <div className="dashboard-grid">
+        <article className="runlog-card live">
+          <header>
+            <div>
+              <span className="runlog-tag">Équipe actuelle</span>
+              <h2>
+                {teamSize}/{MAX_INVENTORY_SIZE} champions
+              </h2>
+            </div>
+            <button className="wheel-link" onClick={() => onNavigate("inventory")}>
+              Inventaire
+            </button>
+          </header>
+          {run.started && inventory.length ? (
+            <ul className="dashboard-team">
+              {inventory.map((champion) => (
+                <li key={champion.id}>
+                  <img src={imageUrl(champion.id)} alt="" loading="lazy" />
+                  <div>
+                    <strong>
+                      {champion.name}
+                      {champion.quantity > 1 && <small> ×{champion.quantity}</small>}
+                    </strong>
+                    <span>
+                      Niv. {levelOf(champion)} · {formatGames(champion.games)} · valeur{" "}
+                      {championValue(levelOf(champion))} pts
+                    </span>
+                  </div>
+                  <div className="dashboard-gauges">
+                    <span className={champion.boredom >= MAX_BOREDOM - 1 ? "danger" : ""}>
+                      Ennui {champion.boredom}/{MAX_BOREDOM}
+                    </span>
+                    <span
+                      className={
+                        champion.exhausted || overexposureAtRisk(champion.overexposure)
+                          ? "danger"
+                          : ""
+                      }
+                    >
+                      {champion.exhausted
+                        ? playable.has(champion.id)
+                          ? `Épuisé ${champion.overexposure}/${MAX_OVEREXPOSURE} · jouable (dernier recours)`
+                          : `Épuisé ${champion.overexposure}/${MAX_OVEREXPOSURE} · injouable`
+                        : `Fatigue ${champion.overexposure}/${MAX_OVEREXPOSURE}`}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="runlog-empty">Équipe vide.</p>
+          )}
+        </article>
+
+        <article className="runlog-card">
+          <header>
+            <div>
+              <span className="runlog-tag">Classement</span>
+              <h2>Meilleurs scores</h2>
+            </div>
+            <button className="wheel-link" onClick={() => onNavigate("ranking")}>
+              Tout voir
+            </button>
+          </header>
+          {rankingError ? (
+            <p className="runlog-empty">Classement indisponible pour l'instant.</p>
+          ) : !players ? (
+            <p className="runlog-empty">Chargement…</p>
+          ) : players.length === 0 ? (
+            <p className="runlog-empty">Personne n'est encore classé.</p>
+          ) : (
+            <ol className="dashboard-ranking">
+              {players.slice(0, 5).map((player, index) => (
+                <li key={`${player.region}-${player.gameName}-${player.tagLine}`} className={index === myIndex ? "me" : ""}>
+                  <b>{index + 1}</b>
+                  <span>
+                    {player.gameName}
+                    <small>#{player.tagLine}</small>
+                  </span>
+                  <strong>{player.bestScore} pts</strong>
+                </li>
+              ))}
+              {myIndex >= 5 && (
+                <li className="me">
+                  <b>{myIndex + 1}</b>
+                  <span>
+                    {players[myIndex].gameName}
+                    <small>#{players[myIndex].tagLine}</small>
+                  </span>
+                  <strong>{players[myIndex].bestScore} pts</strong>
+                </li>
+              )}
+            </ol>
+          )}
+        </article>
+      </div>
+
+      <article className="runlog-card">
+        <header>
+          <div>
+            <span className="runlog-tag">Historique</span>
+            <h2>Parties de la run</h2>
+          </div>
+          <p>
+            {runMatches.length
+              ? `${wins} victoire${wins > 1 ? "s" : ""} · ${runMatches.length - wins} défaite${runMatches.length - wins > 1 ? "s" : ""}${stored.fetchedAt ? ` · synchro ${formatAgo(stored.fetchedAt)}` : ""}`
+              : "Aucune partie synchronisée depuis le début de la run."}
+          </p>
+          <button className="wheel-link" onClick={() => onNavigate("history")}>
+            Historique complet
+          </button>
+        </header>
+        {runMatches.length > 0 && (
+          <ul className="dashboard-matches">
+            {runMatches.slice(0, 8).map((match) => (
+              <li key={match.id} className={match.win ? "win" : "loss"}>
+                <img src={imageUrl(championId(match.championName))} alt="" loading="lazy" />
+                <div>
+                  <strong>{championName(match.championName)}</strong>
+                  <span>
+                    {match.kills}/{match.deaths}/{match.assists}
+                    {match.rating?.badge ? ` · ${match.rating.badge}` : ""}
+                  </span>
+                </div>
+                <b>{match.win ? "Victoire" : "Défaite"}</b>
+                <em>{formatAgo(match.playedAt)}</em>
+              </li>
+            ))}
+          </ul>
+        )}
+      </article>
+    </section>
+  );
+}
+
 function RunLogPage({
   log,
   inventory,
@@ -2816,7 +3364,7 @@ function RunLogPage({
             . Fais tourner ton équipe : plusieurs champions montés rapportent bien plus qu'un seul.
           </li>
           <li>
-            <b>Champion qui sort de l'équipe</b> (défaite, fuite, fatigue ou suppression) : tu
+            <b>Champion qui sort de l'équipe</b> (défaite, fuite ou suppression) : tu
             perds tous les points que ses niveaux ont rapportés. Un niveau 1 ne coûte rien.
           </li>
           <li>
@@ -2978,6 +3526,9 @@ type SyncOutcome = {
   winStreak: number; // série de victoires après ces parties
   streakReward: boolean; // tirage aléatoire disponible après ces parties
   rewardEarned: boolean; // la série vient d'atteindre STREAK_FOR_REWARD pendant cette synchro
+  exhausted: string[]; // champions devenus épuisés pendant cette synchro
+  rested: string[]; // champions qui ne sont plus épuisés (fatigue retombée à 0)
+  blocked: { name: string; at: number }[]; // parties non comptées : champion épuisé joué
 };
 
 // Rejoue les parties dans l'ordre : chaque champion présent à la fin d'une partie qu'il n'a pas
@@ -3009,6 +3560,9 @@ function applyMatches(
   const fled: FledChampion[] = [];
   const points: PointsBreakdown = { wins: 0, levelUps: 0, team: 0, losses: 0, lost: 0 };
   let counted = 0;
+  const exhaustedNow = new Set<string>();
+  const restedNow = new Set<string>();
+  const blocked: { name: string; at: number }[] = [];
 
   for (const match of ordered) {
     const eligible = team.filter((champion) => match.playedAt > champion.syncedAt);
@@ -3019,6 +3573,18 @@ function applyMatches(
     // Remplaçant : ±10 points et ennui pour toute l'équipe, sans niveau, bonus d'équipe ni perte.
     const isSubstitute = !playedFromTeam && substituteMatchIds.has(match.id);
     if (!playedFromTeam && !(isSubstitute && eligible.length)) continue;
+
+    // Champion épuisé joué alors qu'il ne le pouvait pas : la partie n'est pas comptée (ni points,
+    // ni niveau, ni ennui, ni fatigue). Elle est marquée comme vue pour n'être signalée qu'une fois.
+    const playable = playableIds(team);
+    const forbidden = eligible.find(
+      (champion) => normalize(champion.id) === playedKey && !playable.has(champion.id),
+    );
+    if (forbidden) {
+      blocked.push({ name: forbidden.name, at: match.playedAt });
+      for (const champion of eligible) champion.syncedAt = match.playedAt;
+      continue;
+    }
     counted += 1;
 
     // Série de victoires : à STREAK_FOR_REWARD, le joueur gagne un tirage aléatoire. La série
@@ -3051,20 +3617,26 @@ function applyMatches(
     if (match.win) points.wins += WIN_POINTS;
     else points.losses += LOSS_POINTS;
 
-    // Défaite : le champion joué est perdu. Victoire qui fait dépasser MAX_OVEREXPOSURE : il est
-    // supprimé pour fatigue. Les autres s'ennuient comme d'habitude.
+    // Épuisement : à MAX_OVEREXPOSURE, le champion devient injouable ; il récupère à 0.
+    for (const champion of eligible) {
+      if (!champion.exhausted && champion.overexposure >= MAX_OVEREXPOSURE) {
+        champion.exhausted = true;
+        exhaustedNow.add(champion.id);
+        restedNow.delete(champion.id);
+      } else if (champion.exhausted && champion.overexposure <= 0) {
+        champion.exhausted = false;
+        restedNow.add(champion.id);
+        exhaustedNow.delete(champion.id);
+      }
+    }
+
+    // Défaite : le champion joué est perdu. Les autres s'ennuient comme d'habitude.
     const played = eligible.filter((champion) => normalize(champion.id) === playedKey);
     const defeated = match.win ? [] : played;
-    const overexposed = match.win
-      ? played.filter((champion) => champion.overexposure > MAX_OVEREXPOSURE)
-      : [];
     const leaving = team.filter((champion) => champion.boredom >= MAX_BOREDOM);
-    const removed = [...defeated, ...overexposed, ...leaving];
+    const removed = [...defeated, ...leaving];
     if (removed.length) {
       defeated.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "defeat" }));
-      overexposed.forEach((champion) =>
-        fled.push({ champion, at: match.playedAt, reason: "overexposed" }),
-      );
       leaving.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "fled" }));
       // Chaque champion qui sort coûte toute sa valeur, quelle que soit la raison.
       removed.forEach((champion) => {
@@ -3096,6 +3668,9 @@ function applyMatches(
     winStreak,
     streakReward,
     rewardEarned,
+    exhausted: team.filter((champion) => exhaustedNow.has(champion.id)).map((c) => c.name),
+    rested: team.filter((champion) => restedNow.has(champion.id)).map((c) => c.name),
+    blocked,
   };
 }
 
@@ -3148,14 +3723,43 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
         text: `${champion.name} s'ennuie (${champion.boredom}/${MAX_BOREDOM}) : joue-le avant qu'il ne s'enfuie.`,
       }),
     );
+  outcome.blocked.forEach(({ name, at }) =>
+    lines.push({
+      kind: "fled",
+      text: `Partie du ${formatDateTime(at)} avec ${name} non comptée : il était épuisé.`,
+    }),
+  );
+  outcome.exhausted.forEach((name) =>
+    lines.push({
+      kind: "fled",
+      text: `${name} est épuisé : tu ne peux plus le jouer tant que sa fatigue n'est pas retombée à 0.`,
+    }),
+  );
+  outcome.rested.forEach((name) =>
+    lines.push({ kind: "level", text: `${name} s'est reposé : il peut de nouveau être joué.` }),
+  );
   outcome.inventory
-    .filter((champion) => champion.streak > 0 && overexposureAtRisk(champion.overexposure))
+    .filter(
+      (champion) =>
+        !champion.exhausted && champion.streak > 0 && overexposureAtRisk(champion.overexposure),
+    )
     .forEach((champion) =>
       lines.push({
         kind: "info",
-        text: `${champion.name} est fatigué (${champion.overexposure}/${MAX_OVEREXPOSURE}) : joue un autre champion, sinon une victoire de plus avec lui le supprime.`,
+        text: `${champion.name} est fatigué (${champion.overexposure}/${MAX_OVEREXPOSURE}) : encore une partie d'affilée avec lui et il sera épuisé.`,
       }),
     );
+  // Toute l'équipe épuisée : rappel de qui peut encore être joué.
+  if (outcome.inventory.length > 1 && outcome.inventory.every((champion) => champion.exhausted)) {
+    const allowed = playableIds(outcome.inventory);
+    lines.push({
+      kind: "info",
+      text: `Toute l'équipe est épuisée : seul${allowed.size > 1 ? "s" : ""} ${outcome.inventory
+        .filter((champion) => allowed.has(champion.id))
+        .map((champion) => champion.name)
+        .join(", ")} peu${allowed.size > 1 ? "vent" : "t"} être joué${allowed.size > 1 ? "s" : ""}.`,
+    });
+  }
   if (outcome.possiblyMissed) {
     lines.push({
       kind: "info",
@@ -3177,7 +3781,7 @@ function buildSyncReport(outcome: SyncOutcome, scoreAfter: number): SyncReport {
     };
   }
   return {
-    tone: outcome.fled.length ? "warn" : "ok",
+    tone: outcome.fled.length || outcome.blocked.length || outcome.exhausted.length ? "warn" : "ok",
     title: `${outcome.counted} partie${outcome.counted > 1 ? "s" : ""} prise${outcome.counted > 1 ? "s" : ""} en compte`,
     lines,
   };
@@ -3367,9 +3971,9 @@ function SyncReportBanner({
 }
 
 export default function App({ account }: { account: Account }) {
-  const [page, setPage] = useState<"draw" | "inventory" | "wheel" | "history" | "runs" | "ranking">(
-    "draw",
-  );
+  const [page, setPage] = useState<
+    "dashboard" | "draw" | "inventory" | "wheel" | "history" | "runs" | "ranking"
+  >(() => (loadRun().started ? "dashboard" : "draw"));
   // État de la sauvegarde dans Supabase, affiché à côté du compte Discord.
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(getSaveStatus);
   useEffect(() => onSaveStatus(setSaveStatus), []);
@@ -3424,6 +4028,36 @@ export default function App({ account }: { account: Account }) {
   const [historyVersion, setHistoryVersion] = useState(0);
 
   useEffect(() => () => syncController.current?.abort(), []);
+
+  // Menu du compte : se ferme au clic à côté ou avec Échap.
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointer = (event: MouseEvent) => {
+      if (!accountMenuRef.current?.contains(event.target as Node)) setAccountMenuOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAccountMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [accountMenuOpen]);
+
+  // L'onglet Tirage disparaît une fois la run lancée : après le choix du starter, on laisse voir la
+  // carte choisie un instant, puis on passe au tableau de bord.
+  useEffect(() => {
+    if (!run.started || page !== "draw") return;
+    const timer = window.setTimeout(
+      () => setPage((current) => (current === "draw" ? "dashboard" : current)),
+      1400,
+    );
+    return () => window.clearTimeout(timer);
+  }, [run.started, page]);
 
   useEffect(() => {
     document.title = "Nuzlol du pauvre";
@@ -3518,9 +4152,14 @@ export default function App({ account }: { account: Account }) {
     return () => controller.abort();
   }, [reloadKey]);
 
+  // Ajout manuel : seuls les champions absents de l'équipe sont proposés.
+  const addableChampions = useMemo(
+    () => championCatalog.filter((champion) => !inventory.some((item) => item.id === champion.id)),
+    [championCatalog, inventory],
+  );
   const selectedChampion = useMemo(
-    () => championCatalog.find((champion) => champion.id === selectedId) ?? championCatalog[0],
-    [championCatalog, selectedId],
+    () => addableChampions.find((champion) => champion.id === selectedId) ?? addableChampions[0],
+    [addableChampions, selectedId],
   );
 
   function addChampions(nextChampions: Champion[]) {
@@ -3530,22 +4169,19 @@ export default function App({ account }: { account: Account }) {
       nextChampions.forEach((champion) => {
         const occupiedSlots = next.reduce((total, item) => total + item.quantity, 0);
         if (occupiedSlots >= MAX_INVENTORY_SIZE) return;
-        const index = next.findIndex((item) => item.id === champion.id);
-        if (index >= 0) {
-          next[index] = { ...next[index], quantity: next[index].quantity + 1 };
-        } else {
-          next.push({
-            ...champion,
-            quantity: 1,
-            wins: 0,
-            games: 0,
-            boredom: 0,
-            streak: 0,
-            overexposure: 0,
-            addedAt: now,
-            syncedAt: now,
-          });
-        }
+        // Pas de doublon : un champion déjà dans l'équipe n'est pas ajouté une seconde fois.
+        if (next.some((item) => item.id === champion.id)) return;
+        next.push({
+          ...champion,
+          quantity: 1,
+          wins: 0,
+          games: 0,
+          boredom: 0,
+          streak: 0,
+          overexposure: 0,
+          addedAt: now,
+          syncedAt: now,
+        });
       });
       return next;
     });
@@ -3619,8 +4255,9 @@ export default function App({ account }: { account: Account }) {
     return champion;
   }
 
-  function addWinnerToInventory(champion: Champion): "added" | "full" | "no-run" {
+  function addWinnerToInventory(champion: Champion): "added" | "full" | "no-run" | "owned" {
     if (!run.started) return "no-run";
+    if (inventory.some((item) => item.id === champion.id)) return "owned";
     if (totalChampions >= MAX_INVENTORY_SIZE) return "full";
     addChampions([champion]);
     return "added";
@@ -3821,6 +4458,23 @@ export default function App({ account }: { account: Account }) {
   }
 
   const totalChampions = inventory.reduce((total, item) => total + item.quantity, 0);
+  const playableTeam = playableIds(inventory);
+  const saveLabel =
+    saveStatus === "error"
+      ? "Sauvegarde en échec, nouvel essai automatique"
+      : saveStatus === "saving"
+        ? "Sauvegarde en cours…"
+        : "Données sauvegardées";
+  function openFromMenu(target: "history" | "runs") {
+    setPage(target);
+    setAccountMenuOpen(false);
+  }
+  const myPlayerKey = syncedAccount
+    ? (() => {
+        const [name, tag = ""] = syncedAccount.riotId.split("#");
+        return playerKey(syncedAccount.region, name, tag);
+      })()
+    : null;
 
   // Le champion le plus joué de l'équipe (aucun s'il y a égalité en tête).
   const mostGames = Math.max(0, ...inventory.map((item) => item.games));
@@ -3833,7 +4487,7 @@ export default function App({ account }: { account: Account }) {
         <div className="topbar-left">
           <button
             className="brand"
-            onClick={() => setPage("draw")}
+            onClick={() => setPage(run.started ? "dashboard" : "draw")}
             aria-label="Accueil Nuzlol du pauvre"
           >
             <span className="brand-mark">NDP</span>
@@ -3883,10 +4537,10 @@ export default function App({ account }: { account: Account }) {
         <div className="topbar-run">
           <button
             className={`run-counter ${run.started ? "live" : "waiting"}`}
-            onClick={() => setPage("runs")}
+            onClick={() => setPage("dashboard")}
             title={
               run.started
-                ? `Run ${run.number} en cours · voir l'historique des runs`
+                ? `Run ${run.number} en cours · ouvrir le tableau de bord`
                 : `Run ${run.number} : choisis ton starter dans l'onglet Tirage`
             }
           >
@@ -3898,13 +4552,24 @@ export default function App({ account }: { account: Account }) {
         </div>
         <div className="nav-links">
           <button
-            className={page === "draw" ? "active" : ""}
-            onClick={() => setPage("draw")}
-            title="Tirage"
+            className={page === "dashboard" ? "active" : ""}
+            onClick={() => setPage("dashboard")}
+            title="Dashboard"
           >
-            <Icon name="dice" size={18} />
-            <span className="nav-label">Tirage</span>
+            <Icon name="grid" size={18} />
+            <span className="nav-label">Dashboard</span>
           </button>
+          {/* Le tirage ne sert qu'à choisir le starter : inutile pendant une run. */}
+          {!run.started && (
+            <button
+              className={page === "draw" ? "active" : ""}
+              onClick={() => setPage("draw")}
+              title="Tirage"
+            >
+              <Icon name="dice" size={18} />
+              <span className="nav-label">Tirage</span>
+            </button>
+          )}
           <button
             className={page === "wheel" ? "active" : ""}
             onClick={() => setPage("wheel")}
@@ -3912,14 +4577,6 @@ export default function App({ account }: { account: Account }) {
           >
             <Icon name="wheel" size={18} />
             <span className="nav-label">Roue</span>
-          </button>
-          <button
-            className={page === "history" ? "active" : ""}
-            onClick={() => setPage("history")}
-            title="Historique"
-          >
-            <Icon name="history" size={18} />
-            <span className="nav-label">Historique</span>
           </button>
           <button
             className={page === "ranking" ? "active" : ""}
@@ -3930,14 +4587,6 @@ export default function App({ account }: { account: Account }) {
             <span className="nav-label">Classement</span>
           </button>
           <button
-            className={page === "runs" ? "active" : ""}
-            onClick={() => setPage("runs")}
-            title="Runs"
-          >
-            <Icon name="flag" size={18} />
-            <span className="nav-label">Runs</span>
-          </button>
-          <button
             className={page === "inventory" ? "active" : ""}
             title="Inventaire"
             onClick={() => setPage("inventory")}
@@ -3946,29 +4595,65 @@ export default function App({ account }: { account: Account }) {
             <span className="nav-label">Inventaire</span>
             {totalChampions > 0 && <b>{totalChampions}</b>}
           </button>
-          <button
-            className={`account-chip save-${saveStatus}`}
-            onClick={() => {
-              if (window.confirm(`Connecté en tant que ${account.name}. Se déconnecter ?`)) {
-                void account.signOut();
-              }
-            }}
-            title={`${account.name} · ${
-              saveStatus === "error"
-                ? "sauvegarde en échec, nouvel essai automatique"
-                : saveStatus === "saving"
-                  ? "sauvegarde en cours"
-                  : "données sauvegardées"
-            } · cliquer pour se déconnecter`}
-          >
-            {account.avatarUrl ? (
-              <img src={account.avatarUrl} alt="" referrerPolicy="no-referrer" />
-            ) : (
-              <span className="account-initial">{account.name.slice(0, 1).toUpperCase()}</span>
+          {/* Compte Discord : menu avec l'historique des parties, les runs et la déconnexion. */}
+          <div className="account-menu" ref={accountMenuRef}>
+            <button
+              className={`account-chip save-${saveStatus} ${
+                accountMenuOpen || page === "history" || page === "runs" ? "active" : ""
+              }`}
+              onClick={() => setAccountMenuOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={accountMenuOpen}
+              title={`${account.name} · ${saveLabel}`}
+            >
+              {account.avatarUrl ? (
+                <img src={account.avatarUrl} alt="" referrerPolicy="no-referrer" />
+              ) : (
+                <span className="account-initial">{account.name.slice(0, 1).toUpperCase()}</span>
+              )}
+              <span className="save-dot" aria-hidden="true" />
+              <span className="nav-label">{account.name}</span>
+              <i className="account-caret" aria-hidden="true" />
+            </button>
+            {accountMenuOpen && (
+              <div className="account-dropdown" role="menu">
+                <p className="account-dropdown-head">
+                  <strong>{account.name}</strong>
+                  <span className={`save-${saveStatus}`}>{saveLabel}</span>
+                </p>
+                <button
+                  role="menuitem"
+                  className={page === "history" ? "current" : ""}
+                  onClick={() => openFromMenu("history")}
+                >
+                  <Icon name="history" size={17} />
+                  Historique des parties
+                </button>
+                <button
+                  role="menuitem"
+                  className={page === "runs" ? "current" : ""}
+                  onClick={() => openFromMenu("runs")}
+                >
+                  <Icon name="flag" size={17} />
+                  Runs
+                </button>
+                <hr />
+                <button
+                  role="menuitem"
+                  className="danger"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    if (window.confirm(`Connecté en tant que ${account.name}. Se déconnecter ?`)) {
+                      void account.signOut();
+                    }
+                  }}
+                >
+                  <Icon name="close" size={17} />
+                  Se déconnecter
+                </button>
+              </div>
             )}
-            <span className="save-dot" aria-hidden="true" />
-            <span className="nav-label">{account.name}</span>
-          </button>
+          </div>
         </div>
       </nav>
 
@@ -4059,7 +4744,8 @@ export default function App({ account }: { account: Account }) {
                     <strong>Fatigue</strong>
                     <p>
                       +{OVEREXPOSURE_GAIN}/game d'affilée (dès la 2e), −{OVEREXPOSURE_DECAY}/game
-                      avec un autre · au-delà de {MAX_OVEREXPOSURE} : supprimé
+                      avec un autre · à {MAX_OVEREXPOSURE} : épuisé, injouable jusqu'à 0 (sauf
+                      dernier champion)
                     </p>
                   </div>
                 </div>
@@ -4099,7 +4785,7 @@ export default function App({ account }: { account: Account }) {
                   </span>
                   <div>
                     <strong>Équipe</strong>
-                    <p>6 places dans l'équipe</p>
+                    <p>{MAX_INVENTORY_SIZE} places dans l'équipe</p>
                   </div>
                 </div>
               </div>
@@ -4180,14 +4866,17 @@ export default function App({ account }: { account: Account }) {
         <RankingPage
           key={syncedAccount ? syncedAccount.riotId : "none"}
           catalog={championCatalog}
-          myKey={
-            syncedAccount
-              ? (() => {
-                  const [name, tag = ""] = syncedAccount.riotId.split("#");
-                  return playerKey(syncedAccount.region, name, tag);
-                })()
-              : null
-          }
+          myKey={myPlayerKey}
+        />
+      ) : page === "dashboard" ? (
+        <DashboardPage
+          run={run}
+          log={runLog}
+          inventory={inventory}
+          catalog={championCatalog}
+          myKey={myPlayerKey}
+          historyVersion={historyVersion}
+          onNavigate={setPage}
         />
       ) : page === "runs" ? (
         <RunLogPage
@@ -4285,6 +4974,8 @@ export default function App({ account }: { account: Account }) {
                       overexposure: champion.overexposure,
                       streak: champion.streak,
                       favorite: champion.id === favorite?.id,
+                      exhausted: champion.exhausted,
+                      playable: playableTeam.has(champion.id),
                     }}
                   />
                   {champion.quantity > 1 && <span className="quantity">×{champion.quantity}</span>}
@@ -4341,11 +5032,11 @@ export default function App({ account }: { account: Account }) {
               disabled={catalogLoading || !championCatalog.length}
             >
               {catalogLoading && <option>Chargement des champions...</option>}
-              {!catalogLoading && !championCatalog.length && (
+              {!catalogLoading && !addableChampions.length && (
                 <option>Aucun champion disponible</option>
               )}
               {!catalogLoading &&
-                championCatalog.map((champion) => (
+                addableChampions.map((champion) => (
                   <option value={champion.id} key={champion.id}>
                     {champion.name}
                   </option>
