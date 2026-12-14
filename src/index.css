@@ -1524,45 +1524,295 @@ main {
   gap: 34px;
 }
 
-.wheel-wrap {
+.wheel-carousel-anchor {
+  justify-self: stretch;
+  display: grid;
+}
+
+/* Carrousel horizontal : la bande défile sous un repère fixe au centre. */
+.wheel-carousel {
+  --carousel-height: 260px;
   position: relative;
-  width: min(100%, 560px);
-  padding-top: 8px;
+  justify-self: stretch;
+  height: calc(var(--carousel-height) + 36px);
+  padding: 18px 0;
+  overflow: hidden;
+  border: 1px solid rgb(var(--ink-rgb) / 0.14);
+  background: var(--paper-deep);
+  box-shadow: inset 0 0 0 4px var(--paper), 0 18px 30px rgb(var(--shadow-rgb) / 0.14);
 }
 
-.wheel-rotor {
-  width: 100%;
-  aspect-ratio: 1;
+/* Fondu sur les bords pour donner la profondeur d'un carrousel. */
+.wheel-carousel::before,
+.wheel-carousel::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  width: 18%;
+  pointer-events: none;
+}
+
+.wheel-carousel::before {
+  left: 0;
+  background: linear-gradient(90deg, var(--paper-deep), rgb(var(--paper-deep-rgb) / 0));
+}
+
+.wheel-carousel::after {
+  right: 0;
+  background: linear-gradient(270deg, var(--paper-deep), rgb(var(--paper-deep-rgb) / 0));
+}
+
+.wheel-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  z-index: 3;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--red);
+  box-shadow: 0 0 10px rgb(var(--shadow-rgb) / 0.35);
+  pointer-events: none;
+}
+
+.wheel-marker::before,
+.wheel-marker::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  border-left: 11px solid transparent;
+  border-right: 11px solid transparent;
+}
+
+.wheel-marker::before {
+  top: 0;
+  border-top: 18px solid var(--red);
+}
+
+.wheel-marker::after {
+  bottom: 0;
+  border-bottom: 18px solid var(--red);
+}
+
+.wheel-carousel-empty {
+  height: 100%;
+  margin: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+
+.wheel-track {
+  position: absolute;
+  top: 18px;
+  left: 50%;
+  height: var(--carousel-height);
   transition-property: transform;
-  transition-timing-function: cubic-bezier(0.12, 0.6, 0.1, 1);
+  transition-timing-function: cubic-bezier(0.08, 0.62, 0.08, 1);
+  will-change: transform;
 }
 
-.wheel-rotor svg {
+.wheel-tile {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--tile-color);
+  border-bottom: 5px solid var(--tile-color);
+  user-select: none;
+  transition: transform 300ms ease, box-shadow 300ms ease, filter 300ms ease;
+}
+
+.wheel-tile img {
   display: block;
   width: 100%;
   height: 100%;
-  filter: drop-shadow(0 18px 30px rgb(var(--shadow-rgb) / 0.18));
+  object-fit: cover;
+  object-position: center 18%;
 }
 
-.wheel-rotor text {
-  font-family: "Manrope", sans-serif;
-  letter-spacing: -0.02em;
+.wheel-tile.text {
+  display: grid;
+  place-items: center;
+  padding: 12px 10px 40px;
+  background:
+    repeating-linear-gradient(135deg, rgb(255 255 255 / 0.06) 0 8px, transparent 8px 16px),
+    var(--tile-color);
 }
 
-.wheel-pointer {
+/* Non-capture : la carte entière est couverte d'un motif serré de 🖕, incliné. */
+.wheel-tile-miss-bg {
   position: absolute;
-  top: 0;
-  left: 50%;
-  z-index: 2;
-  transform: translateX(-50%);
-  border-left: 12px solid transparent;
-  border-right: 12px solid transparent;
-  border-top: 24px solid var(--red);
-  filter: drop-shadow(0 3px 4px rgb(var(--shadow-rgb) / 0.35));
+  inset: -60%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  font-size: 20px;
+  line-height: 1;
+  opacity: 0.4;
+  transform: rotate(-18deg);
+  pointer-events: none;
+}
+
+.wheel-tile-miss-bg > span {
+  flex: none;
+  white-space: nowrap;
+  letter-spacing: 12px;
+}
+
+/* Quinconce : décale une ligne sur deux d'un demi-motif (emoji + espacement). */
+.wheel-tile-miss-bg > span:nth-child(even) {
+  transform: translateX(16px);
+}
+
+.wheel-tile-text {
+  position: relative;
+  color: #fff;
+  font-family: "Manrope", sans-serif;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.wheel-tile-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  gap: 1px;
+  padding: 22px 8px 7px;
+  color: #fff;
+  text-align: center;
+  background: linear-gradient(transparent, rgb(0 0 0 / 0.78));
+}
+
+.wheel-tile-foot strong {
+  overflow: hidden;
+  font-family: "Manrope", sans-serif;
+  font-size: 13px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.wheel-tile-foot em {
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 700;
+  opacity: 0.82;
+}
+
+.wheel-carousel.spinning .wheel-tile-foot {
+  opacity: 0.6;
+}
+
+.wheel-tile.won {
+  z-index: 1;
+  box-shadow: 0 0 0 3px var(--red), 0 10px 24px rgb(var(--shadow-rgb) / 0.4);
+  animation: wheel-tile-won 700ms ease-out;
+}
+
+@keyframes wheel-tile-won {
+  0% { transform: scale(1); }
+  40% { transform: scale(1.06); }
+  100% { transform: scale(1); }
+}
+
+@media (max-width: 600px) {
+  .wheel-carousel {
+    --carousel-height: 200px;
+  }
 }
 
 .wheel-spin {
   min-width: 260px;
+}
+
+/* Relance MVP / ACE : bouton doré qui pulse, pour qu'on ne passe pas à côté. */
+.primary-button.wheel-reroll {
+  position: relative;
+  color: #2a1d05;
+  background: linear-gradient(135deg, #f3d27a, #d6a73c);
+  box-shadow: 0 12px 28px rgba(160, 112, 20, 0.35);
+  animation: wheel-reroll-pulse 1.6s ease-in-out infinite;
+}
+
+.primary-button.wheel-reroll:hover:not(:disabled) {
+  background: linear-gradient(135deg, #f7dc8f, #ddb04a);
+}
+
+@keyframes wheel-reroll-pulse {
+  0%,
+  100% {
+    box-shadow: 0 12px 28px rgba(160, 112, 20, 0.35), 0 0 0 0 rgba(214, 167, 60, 0.55);
+  }
+  50% {
+    box-shadow: 0 12px 28px rgba(160, 112, 20, 0.35), 0 0 0 10px rgba(214, 167, 60, 0);
+  }
+}
+
+/* Encadré de la relance dans la popup de résultat. */
+.wheel-reroll-offer {
+  width: 100%;
+  padding: 16px;
+  border: 1px solid rgba(214, 167, 60, 0.6);
+  background: rgba(214, 167, 60, 0.12);
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.wheel-reroll-offer p,
+.wheel-add-confirm p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.wheel-reroll-offer .wheel-reroll {
+  width: 100%;
+}
+
+.wheel-reroll-badge {
+  padding: 3px 10px;
+  color: #2a1d05;
+  background: #e2b955;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+}
+
+/* Confirmation avant d'ajouter le champion quand une relance est encore disponible. */
+.wheel-add-confirm {
+  width: 100%;
+  padding: 16px;
+  border: 1px solid rgba(164, 60, 49, 0.35);
+  background: rgba(164, 60, 49, 0.08);
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.wheel-add-confirm .primary-button {
+  width: 100%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary-button.wheel-reroll {
+    animation: none;
+  }
 }
 
 /* Équipe complète : la roue est bloquée, on propose de libérer une place. */
@@ -3311,6 +3561,56 @@ body.wheel-result-open #root {
   font-family: "Manrope", sans-serif;
   font-size: 18px;
   font-weight: 800;
+}
+
+/* Classement par LoLdex : la colonne LoLdex prend la mise en avant du score. */
+.ranking-table.by-dex .score {
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+}
+
+.ranking-table.by-dex .dex strong {
+  color: #b8861b;
+  font-family: "Manrope", sans-serif;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+/* Choix du classement (Score / LoLdex), sous le titre de la page et dans la carte du dashboard. */
+.ranking-tabs {
+  margin-top: 18px;
+}
+
+.runlog-card > header .ranking-tabs {
+  margin: 0 0 0 auto;
+}
+
+/* Avancement LoLdex : « 42 / 170 » au-dessus d'une barre dorée, comme sur le dashboard. */
+.ranking-dex {
+  display: inline-grid;
+  justify-items: end;
+  gap: 5px;
+  min-width: 92px;
+}
+
+.ranking-dex strong {
+  font-weight: 700;
+}
+
+.ranking-dex i {
+  display: block;
+  width: 100%;
+  height: 4px;
+  overflow: hidden;
+  background: var(--paper-deep);
+}
+
+.ranking-dex i b {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #c9973f, #b87333);
 }
 
 .ranking-table tr.me {

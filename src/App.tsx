@@ -440,14 +440,17 @@ function ChampionCard({
 }
 
 const WHEEL_STORAGE_KEY = "rift-vault-wheel";
-// Lancers autorisés pour la roue générée par une victoire : 1, ou 2 si le joueur était MVP.
+// Lancers autorisés pour la roue générée par une partie : 1, ou plus si le joueur était MVP
+// (meilleur joueur d'une victoire) ou ACE (meilleur joueur d'une défaite).
 const WHEEL_SPINS_KEY = "rift-vault-wheel-spins";
-type WheelSpins = { matchId: string; allowed: number; used: number };
+type SpinBadge = "MVP" | "ACE";
+type WheelSpins = { matchId: string; allowed: number; used: number; badge?: SpinBadge };
 function loadWheelSpins(): WheelSpins | null {
   try {
     const raw = JSON.parse(cloudStorage.getItem(WHEEL_SPINS_KEY) ?? "null");
     if (raw && typeof raw.allowed === "number" && typeof raw.used === "number") {
-      return { matchId: String(raw.matchId ?? ""), allowed: raw.allowed, used: raw.used };
+      const badge = raw.badge === "MVP" || raw.badge === "ACE" ? (raw.badge as SpinBadge) : undefined;
+      return { matchId: String(raw.matchId ?? ""), allowed: raw.allowed, used: raw.used, badge };
     }
   } catch {
     // ignoré
@@ -506,7 +509,7 @@ function saveSubstitute(substitute: WheelSubstitute | null) {
   }
 }
 
-const SPIN_DURATION_MS = 5000;
+const SPIN_DURATION_MS = 7000;
 
 // Une entrée de la roue est soit un champion, soit un texte libre (sans `champion`).
 // `weight` est un poids relatif : la part affichée est toujours calculée par rapport au total.
@@ -526,8 +529,9 @@ const WHEEL_PALETTE = [
   "#497486",
 ];
 
-// L'entrée « Dans le cul » (non-capture) est toujours rouge vif pour être repérée d'un coup d'œil.
-const MISS_COLOR = "#E5231B";
+// L'entrée « Dans le cul » (non-capture) est toujours rouge pour être repérée d'un coup d'œil,
+// dans un ton plus sourd que le rouge pur pour ne pas agresser l'œil.
+const MISS_COLOR = "#B8473C";
 // Sans les teintes rouges, pour ne pas confondre une autre part avec la non-capture.
 const WHEEL_PALETTE_NO_RED = WHEEL_PALETTE.filter((color) => color !== "#9D352C" && color !== "#9A4455");
 
@@ -636,18 +640,138 @@ function pickWeighted(entries: WheelEntry[]) {
   return entries.length - 1;
 }
 
-// Angle mesuré depuis le haut de la roue, dans le sens horaire.
-function polar(angle: number, radius: number) {
-  const radians = (angle * Math.PI) / 180;
-  return { x: 100 + radius * Math.sin(radians), y: 100 - radius * Math.cos(radians) };
+// Carrousel : chaque entrée est une carte dont la largeur suit sa part (une part moyenne = 120 px),
+// bornée pour que les portraits restent lisibles.
+const CAROUSEL_GAP = 6;
+const CAROUSEL_BASE_WIDTH = 120;
+const CAROUSEL_MIN_WIDTH = 84;
+const CAROUSEL_MAX_WIDTH = 300;
+// Copies de la bande placées avant la position de repos, pour toujours remplir la fenêtre à gauche.
+const CAROUSEL_LEAD_PX = 900;
+// Distance minimale parcourue par un lancer.
+const CAROUSEL_TRAVEL_PX = 7300;
+
+type CarouselRest = { index: number; fraction: number };
+
+function carouselLayout(entries: WheelEntry[]) {
+  const average = entries.length
+    ? entries.reduce((sum, entry) => sum + entry.weight, 0) / entries.length
+    : 1;
+  let cursor = 0;
+  const tiles = entries.map((entry) => {
+    const ratio = average > 0 ? entry.weight / average : 1;
+    const width = Math.round(
+      Math.min(Math.max(CAROUSEL_BASE_WIDTH * ratio, CAROUSEL_MIN_WIDTH), CAROUSEL_MAX_WIDTH),
+    );
+    const tile = { entry, start: cursor, width };
+    cursor += width + CAROUSEL_GAP;
+    return tile;
+  });
+  const length = Math.max(cursor, 1);
+  const lead = Math.ceil(CAROUSEL_LEAD_PX / length);
+  const cycles = Math.max(4, Math.ceil(CAROUSEL_TRAVEL_PX / length));
+  // Copies : avant le repos, le trajet d'un lancer, puis de quoi remplir la droite à l'arrivée.
+  const copies = lead + cycles + lead + 1;
+  return { tiles, length, lead, cycles, copies };
 }
 
-function slicePath(startAngle: number, endAngle: number) {
-  const start = polar(startAngle, 96);
-  const end = polar(endAngle, 96);
-  const largeArc = endAngle - startAngle > 180 ? 1 : 0;
-  return `M100 100 L${start.x} ${start.y} A96 96 0 ${largeArc} 1 ${end.x} ${end.y} Z`;
+// Carrousel de tirage, partagé par la roue et le tirage du champion remplaçant.
+// Au repos, `rest` est sous le repère ; pendant un lancer, la bande glisse jusqu'à `landing`.
+function WheelCarousel({
+  entries,
+  spinning,
+  rest,
+  landing,
+  winnerId,
+  showPercent = true,
+  label,
+  emptyLabel,
+}: {
+  entries: WheelEntry[];
+  spinning: boolean;
+  rest: CarouselRest;
+  landing: CarouselRest;
+  // Carte mise en avant à l'arrêt (celle sous le repère).
+  winnerId?: string | null;
+  showPercent?: boolean;
+  label: string;
+  emptyLabel: string;
+}) {
+  const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0);
+  const percentOf = (weight: number) => (totalWeight ? (weight / totalWeight) * 100 : 0);
+  const carousel = carouselLayout(entries);
+  // Position (en px depuis le début d'une copie de la bande) d'un point repéré par carte + fraction.
+  const pointAt = ({ index, fraction }: CarouselRest) => {
+    const tile = carousel.tiles[index] ?? carousel.tiles[0];
+    return tile ? tile.start + tile.width * fraction : 0;
+  };
+  // La bande part du centre de la fenêtre : décaler de -x place le point x sous le repère.
+  const offset = spinning
+    ? (carousel.lead + carousel.cycles) * carousel.length + pointAt(landing)
+    : carousel.lead * carousel.length + pointAt(rest);
+  const winnerIndex =
+    winnerId && !spinning ? entries.findIndex((entry) => entry.id === winnerId) : -1;
+
+  return (
+    <div className={`wheel-carousel${spinning ? " spinning" : ""}`} role="img" aria-label={label}>
+      <div className="wheel-marker" aria-hidden="true" />
+      {entries.length === 0 ? (
+        <p className="wheel-carousel-empty">{emptyLabel}</p>
+      ) : (
+        <div
+          className="wheel-track"
+          style={{
+            transform: `translateX(${-offset}px)`,
+            transitionDuration: spinning ? `${SPIN_DURATION_MS}ms` : "0ms",
+          }}
+        >
+          {Array.from({ length: carousel.copies }, (_, copy) =>
+            carousel.tiles.map(({ entry, start, width }, index) => {
+              const miss = isMissEntry(entry);
+              const won = copy === carousel.lead && index === winnerIndex && rest.index === index;
+              const percent = formatPercent(percentOf(entry.weight));
+              return (
+                <div
+                  key={`${copy}-${entry.id}`}
+                  className={`wheel-tile${entry.champion ? "" : " text"}${miss ? " miss" : ""}${won ? " won" : ""}`}
+                  style={{
+                    left: copy * carousel.length + start,
+                    width,
+                    ["--tile-color" as string]: wheelColor(entries, index),
+                  }}
+                  title={showPercent ? `${wheelLabel(entry)} — ${percent}` : wheelLabel(entry)}
+                >
+                  {entry.champion ? (
+                    <img src={loadingUrl(entry.champion.id)} alt="" draggable={false} />
+                  ) : miss ? (
+                    <span className="wheel-tile-miss-bg" aria-hidden="true">
+                      {/* Lignes en quinconce : une ligne sur deux est décalée d'un demi-motif. */}
+                      {Array.from({ length: 28 }, (_, row) => (
+                        <span key={row}>{MISS_EMOJI.repeat(24)}</span>
+                      ))}
+                    </span>
+                  ) : (
+                    <span className="wheel-tile-text">{wheelLabel(entry)}</span>
+                  )}
+                  <span className="wheel-tile-foot">
+                    {/* Comme un champion, la non-capture a son nom en bas (sans 🖕, le fond suffit). */}
+                    {entry.champion && <strong>{entry.champion.name}</strong>}
+                    {miss && <strong>{entry.name}</strong>}
+                    {showPercent && <em>{percent}</em>}
+                  </span>
+                </div>
+              );
+            }),
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
+
+// Tirage du remplaçant : le champion est choisi au hasard parmi tout le catalogue, puis le
+// carrousel n'affiche qu'un échantillon (pour ne pas charger tous les portraits) qui le contient.
+const SUBSTITUTE_SAMPLE_SIZE = 20;
 
 // Champ numérique : on tape librement, la valeur est validée à la sortie du champ ou sur Entrée.
 function NumberField({
@@ -747,16 +871,21 @@ function WheelResultDialog({
   feedback,
   onAdd,
   onReroll,
+  rerollBadge,
   onClose,
 }: {
   winner: WheelWinner;
   feedback: "" | "added" | "full" | "no-run" | "owned";
   onAdd: () => void;
-  // Présent seulement si le joueur était MVP et n'a pas encore gardé ce tirage.
+  // Présent seulement si le joueur était MVP ou ACE et n'a pas encore gardé ce tirage.
   onReroll?: () => void;
+  rerollBadge?: SpinBadge;
   onClose: () => void;
 }) {
   const miss = isMissEntry(winner);
+  // Avec une relance en poche, l'ajout passe par une confirmation : il fait perdre la relance.
+  const [confirmingAdd, setConfirmingAdd] = useState(false);
+  const bonus = rerollBadge ?? "bonus";
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -803,22 +932,48 @@ function WheelResultDialog({
 
         <p className="wheel-hint">Chance de sortir : {formatPercent(winner.chance)}</p>
 
-        {winner.champion && feedback !== "added" && (
-          <button className="primary-button" onClick={onAdd}>
+        {onReroll && !confirmingAdd && (
+          <div className="wheel-reroll-offer">
+            <span className="wheel-reroll-badge">{bonus}</span>
+            <p>
+              <strong>Tu as droit à une relance.</strong> Ce tirage ne te plaît pas ? Relance la
+              roue : ce résultat sera abandonné.
+            </p>
+            <button className="primary-button wheel-reroll" onClick={onReroll}>
+              <Icon name="wheel" />
+              Relancer la roue
+            </button>
+          </div>
+        )}
+        {winner.champion && feedback !== "added" && !confirmingAdd && (
+          <button
+            className={onReroll ? "secondary-button" : "primary-button"}
+            onClick={() => (onReroll ? setConfirmingAdd(true) : onAdd())}
+          >
             <Icon name="check" />
             Ajouter à l'inventaire
           </button>
         )}
-        {onReroll && (
-          <>
-            <button className="secondary-button" onClick={onReroll}>
-              <Icon name="wheel" />
-              Relancer la roue
-            </button>
-            <p className="wheel-hint">
-              Bonus MVP : relancer abandonne ce tirage. Ajouter le champion met fin aux lancers.
+        {winner.champion && feedback !== "added" && confirmingAdd && (
+          <div className="wheel-add-confirm" role="alertdialog" aria-label="Confirmer l'ajout">
+            <p>
+              <strong>Garder {winner.champion.name} ?</strong> Ta relance {bonus} sera perdue : tu
+              ne pourras plus relancer la roue pour cette partie.
             </p>
-          </>
+            <button
+              className="primary-button"
+              onClick={() => {
+                setConfirmingAdd(false);
+                onAdd();
+              }}
+            >
+              <Icon name="check" />
+              Oui, ajouter à l'inventaire
+            </button>
+            <button className="wheel-link" onClick={() => setConfirmingAdd(false)}>
+              Retour
+            </button>
+          </div>
         )}
         {feedback === "added" && <p className="wheel-hint">Ajouté à l'inventaire.</p>}
         {feedback === "full" && (
@@ -874,7 +1029,9 @@ function ChampionWheel({
   const [entryType, setEntryType] = useState<EntryType>("champion");
   const [input, setInput] = useState("");
   const [error, setError] = useState("");
-  const [rotation, setRotation] = useState(0);
+  // Point de la bande placé sous le repère au repos, et celui visé par le lancer en cours.
+  const [rest, setRest] = useState<CarouselRest>({ index: 0, fraction: 0.5 });
+  const [landing, setLanding] = useState<CarouselRest>({ index: 0, fraction: 0.5 });
   const [spinning, setSpinning] = useState(false);
   const [winner, setWinner] = useState<WheelWinner | null>(null);
   const [feedback, setFeedback] = useState<"" | "added" | "full" | "no-run" | "owned">("");
@@ -883,6 +1040,17 @@ function ChampionWheel({
   const spinsLeft = spins ? Math.max(spins.allowed - spins.used, 0) : Infinity;
   const [manual, setManual] = useState(() => cloudStorage.getItem(WHEEL_MANUAL_KEY) === "1");
   const [substitute, setSubstitute] = useState<WheelSubstitute | null>(loadSubstitute);
+  // Le carrousel affiche la roue, ou l'échantillon du tirage du remplaçant jusqu'à la prochaine
+  // action sur la roue (lancer, ajout, retrait, réglage des chances).
+  const [carouselMode, setCarouselMode] = useState<"wheel" | "substitute">("wheel");
+  const carouselRef = useRef<HTMLDivElement>(null);
+  // Échantillon de champions affiché pendant le tirage du remplaçant.
+  const [subEntries, setSubEntries] = useState<WheelEntry[]>([]);
+  const [subSpinning, setSubSpinning] = useState(false);
+  const [subRest, setSubRest] = useState<CarouselRest>({ index: 0, fraction: 0.5 });
+  const [subLanding, setSubLanding] = useState<CarouselRest>({ index: 0, fraction: 0.5 });
+  // Tirage demandé mais défilement pas encore lancé (bloque les doubles clics entre-temps).
+  const subPending = useRef(false);
   const substituteChampion = substitute
     ? catalog.find((champion) => champion.id === substitute.championId)
     : undefined;
@@ -902,12 +1070,14 @@ function ChampionWheel({
     if (!spinning) return;
     const timeout = window.setTimeout(() => {
       setSpinning(false);
+      // La bande revient sans animation sur la copie de repos : même image, même carte sous le repère.
+      setRest(landing);
       setWinner(pendingWinner.current);
       setResultKey((key) => key + 1);
       setResultOpen(true);
     }, SPIN_DURATION_MS + 100);
     return () => window.clearTimeout(timeout);
-  }, [spinning]);
+  }, [spinning, landing]);
 
   const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0);
   const percentOf = (weight: number) => (totalWeight ? (weight / totalWeight) * 100 : 0);
@@ -917,6 +1087,7 @@ function ChampionWheel({
     setWinner(null);
     setFeedback("");
     setResultOpen(false);
+    setCarouselMode("wheel");
   }
 
   function changeEntryType(type: EntryType) {
@@ -1039,23 +1210,20 @@ function ChampionWheel({
   }
 
   function spin() {
-    if (spinning || entries.length < 2 || spinsLeft <= 0 || teamFull) return;
+    if (spinning || subSpinning || subPending.current || entries.length < 2 || spinsLeft <= 0 || teamFull)
+      return;
     if (spins) {
       const used = { ...spins, used: spins.used + 1 };
       saveWheelSpins(used);
       setSpins(used);
     }
     const index = pickWeighted(entries);
-    const before = entries.slice(0, index).reduce((sum, entry) => sum + entry.weight, 0);
-    const startAngle = (before / totalWeight) * 360;
-    const span = (entries[index].weight / totalWeight) * 360;
-    // Le pointeur s'arrête à un endroit aléatoire à l'intérieur de la part gagnante.
-    const landing = startAngle + span * (0.1 + Math.random() * 0.8);
-    const { weight, ...rest } = entries[index];
-    pendingWinner.current = { ...rest, chance: (weight / totalWeight) * 100 };
+    const { weight, ...picked } = entries[index];
+    pendingWinner.current = { ...picked, chance: (weight / totalWeight) * 100 };
     resetResult();
+    // Le repère s'arrête à un endroit aléatoire de la carte gagnante (le tirage est déjà fait).
+    setLanding({ index, fraction: 0.15 + Math.random() * 0.7 });
     setSpinning(true);
-    setRotation((current) => current - (current % 360) + 360 * 6 + (360 - landing));
   }
 
   function addWinner() {
@@ -1073,23 +1241,65 @@ function ChampionWheel({
   // Tire un champion au hasard parmi tous ceux du jeu, quand celui à jouer n'est pas disponible
   // dans la sélection. Il n'est pas ajouté à l'inventaire.
   function drawSubstitute() {
-    if (!catalog.length) return;
+    if (!catalog.length || spinning || subSpinning || subPending.current) return;
     const pool =
       catalog.length > 1 && substitute
         ? catalog.filter((champion) => champion.id !== substitute.championId)
         : catalog;
     const champion = pool[Math.floor(Math.random() * pool.length)];
-    const next = { championId: champion.id, drawnAt: Date.now() };
-    saveSubstitute(next);
-    setSubstitute(next);
+    const others = shuffle(pool.filter((item) => item.id !== champion.id)).slice(
+      0,
+      SUBSTITUTE_SAMPLE_SIZE - 1,
+    );
+    const sample = shuffle([champion, ...others]).map((item) => ({
+      id: item.id,
+      name: item.name,
+      weight: 1,
+      champion: item,
+    }));
+    subPending.current = true;
+    setCarouselMode("substitute");
+    // Le bouton est sous le carrousel : on le ramène à l'écran pour voir le tirage.
+    carouselRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setSubEntries(sample);
+    setSubRest({ index: 0, fraction: 0.5 });
+    setSubLanding({
+      index: sample.findIndex((entry) => entry.id === champion.id),
+      fraction: 0.15 + Math.random() * 0.7,
+    });
+    // Le carrousel doit d'abord être affiché au repos (il peut apparaître à l'instant) : sans ça,
+    // le navigateur n'a pas de position de départ à animer et la bande saute direct au résultat.
+    // Deux images d'attente garantissent que la position de repos a été peinte.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        subPending.current = false;
+        setSubSpinning(true);
+      }),
+    );
   }
+
+  // Fin du défilement du remplaçant : la carte reste sous le repère et le tirage est enregistré.
+  useEffect(() => {
+    if (!subSpinning) return;
+    const timeout = window.setTimeout(() => {
+      setSubSpinning(false);
+      setSubRest(subLanding);
+      const championId = subEntries[subLanding.index]?.id;
+      if (!championId) return;
+      const next = { championId, drawnAt: Date.now() };
+      saveSubstitute(next);
+      setSubstitute(next);
+    }, SPIN_DURATION_MS + 100);
+    return () => window.clearTimeout(timeout);
+  }, [subSpinning, subLanding, subEntries]);
 
   function clearSubstitute() {
     saveSubstitute(null);
     setSubstitute(null);
+    setCarouselMode("wheel");
   }
 
-  // Relance proposée dans le résultat : seulement pour un MVP à qui il reste un lancer.
+  // Relance proposée dans le résultat : seulement pour un MVP ou un ACE à qui il reste un lancer.
   const canReroll =
     !!spins &&
     spins.allowed > 1 &&
@@ -1098,13 +1308,7 @@ function ChampionWheel({
     entries.length >= 2 &&
     !teamFull;
 
-  let cursor = 0;
-  const slices = entries.map((entry, index) => {
-    const span = totalWeight ? (entry.weight / totalWeight) * 360 : 0;
-    const slice = { entry, index, start: cursor, end: cursor + span, span };
-    cursor += span;
-    return slice;
-  });
+  const slices = entries.map((entry, index) => ({ entry, index }));
 
   const inputDisabled = spinning || (entryType === "champion" && catalogLoading);
 
@@ -1308,73 +1512,36 @@ function ChampionWheel({
         </aside>
 
         <div className="wheel-stage">
-          <div className="wheel-wrap">
-            <div className="wheel-pointer" />
-            <div
-              className="wheel-rotor"
-              style={{
-                transform: `rotate(${rotation}deg)`,
-                transitionDuration: `${SPIN_DURATION_MS}ms`,
-              }}
-            >
-              <svg viewBox="0 0 200 200" role="img" aria-label="Roue de tirage au sort">
-                <circle
-                  cx="100"
-                  cy="100"
-                  r="99"
-                  style={{ fill: "var(--paper)", stroke: "var(--ink)" }}
-                  strokeWidth="0.8"
-                />
-                {entries.length === 0 && (
-                  <>
-                    <circle cx="100" cy="100" r="96" style={{ fill: "var(--paper-deep)" }} />
-                    <text x="100" y="100" textAnchor="middle" style={{ fill: "var(--muted)" }} fontSize="7">
-                      Ajoute des entrées
-                    </text>
-                  </>
-                )}
-                {entries.length === 1 && (
-                  <circle cx="100" cy="100" r="96" fill={wheelColor(entries, 0)} />
-                )}
-                {entries.length > 1 &&
-                  slices.map(({ entry, index, start, end }) => (
-                    <path
-                      key={entry.id}
-                      d={slicePath(start, end)}
-                      fill={wheelColor(entries, index)}
-                      style={{ stroke: "var(--paper)" }}
-                      strokeWidth="0.8"
-                    >
-                      <title>{`${wheelLabel(entry)} — ${formatPercent(percentOf(entry.weight))}`}</title>
-                    </path>
-                  ))}
-                {slices.map(({ entry, start, span }) =>
-                  span < 6 && entries.length > 1 ? null : (
-                    <text
-                      key={`label-${entry.id}`}
-                      x="186"
-                      y="100"
-                      textAnchor="end"
-                      dominantBaseline="middle"
-                      fill="#fff"
-                      fontSize={Math.min(9, Math.max(4, span * 0.5))}
-                      fontWeight="700"
-                      transform={`rotate(${start + span / 2 - 90} 100 100)`}
-                    >
-                      {/* La non-capture s'affiche toujours en entier (13 caractères, tient dans le rayon). */}
-                      {wheelLabel(entry, isMissEntry(entry) ? undefined : 12)}
-                    </text>
-                  ),
-                )}
-                <circle cx="100" cy="100" r="7" style={{ fill: "var(--ink)", stroke: "var(--paper)" }} strokeWidth="2" />
-              </svg>
-            </div>
+          {/* Un seul carrousel : il sert à la roue, et le temps d'un tirage au champion remplaçant. */}
+          <div className="wheel-carousel-anchor" ref={carouselRef}>
+            {carouselMode === "substitute" ? (
+              <WheelCarousel
+                entries={subEntries}
+                spinning={subSpinning}
+                rest={subRest}
+                landing={subLanding}
+                winnerId={subSpinning ? null : substitute?.championId}
+                showPercent={false}
+                label="Carrousel du champion remplaçant"
+                emptyLabel=""
+              />
+            ) : (
+              <WheelCarousel
+                entries={entries}
+                spinning={spinning}
+                rest={rest}
+                landing={landing}
+                winnerId={winner?.id}
+                label="Carrousel de tirage au sort"
+                emptyLabel="Ajoute des entrées"
+              />
+            )}
           </div>
 
           <button
-            className="primary-button wheel-spin"
+            className={`primary-button wheel-spin${canReroll && !spinning && spins.used > 0 ? " wheel-reroll" : ""}`}
             onClick={spin}
-            disabled={spinning || entries.length < 2 || spinsLeft <= 0 || teamFull}
+            disabled={spinning || subSpinning || entries.length < 2 || spinsLeft <= 0 || teamFull}
           >
             <Icon name="wheel" />
             {spinning
@@ -1426,7 +1593,7 @@ function ChampionWheel({
               {spinsLeft > 0
                 ? `Lancers restants : ${spinsLeft}/${spins.allowed}${
                     spins.allowed > 1
-                      ? " (MVP : relance possible tant que le 1er tirage n'est pas ajouté)"
+                      ? ` (${spins.badge ?? "bonus"} : relance possible tant que le 1er tirage n'est pas ajouté)`
                       : ""
                   }`
                 : "Plus de lancer : la prochaine partie remplira la roue."}
@@ -1441,7 +1608,9 @@ function ChampionWheel({
 
           <div className="wheel-substitute">
             <p className="wheel-substitute-title">Champion indisponible dans la sélection ?</p>
-            {substituteChampion ? (
+            {subSpinning ? (
+              <p className="wheel-hint">Tirage parmi tous les champions du jeu…</p>
+            ) : substituteChampion ? (
               <>
                 <ChampionCard champion={substituteChampion} index={0} compact />
                 <p className="wheel-hint">
@@ -1477,6 +1646,7 @@ function ChampionWheel({
               feedback={feedback}
               onAdd={addWinner}
               onReroll={canReroll ? spin : undefined}
+              rerollBadge={spins?.badge}
               onClose={() => {
                 setResultOpen(false);
                 // Dernière chance : plus de lancer et aucun champion ajouté, la run est perdue.
@@ -1776,8 +1946,11 @@ function updateWheelFromMatches(
   return fillWheelFromMatch(latest, catalog);
 }
 
-// Remplit la roue avec les stats d'une victoire et règle les lancers (2 si MVP). Sert après une
+// Remplit la roue avec les stats d'une partie et règle les lancers (bonus si MVP ou ACE). Sert après une
 // synchro, et depuis l'historique pour refaire la roue d'une partie choisie à la main.
+// MVP ou ACE : le meilleur joueur de la partie a droit aux lancers bonus.
+const spinBadgeOf = (match: MatchSummary): SpinBadge | undefined => match.rating?.badge ?? undefined;
+
 function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNotice | null {
   if (!match.victims) {
     return {
@@ -1794,16 +1967,21 @@ function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNoti
   } catch {
     return null;
   }
-  const isMvp = match.rating?.badge === "MVP";
-  saveWheelSpins({ matchId: String(match.id), allowed: isMvp ? MVP_WHEEL_SPINS : WHEEL_SPINS, used: 0 });
+  const badge = spinBadgeOf(match);
+  saveWheelSpins({
+    matchId: String(match.id),
+    allowed: badge ? MVP_WHEEL_SPINS : WHEEL_SPINS,
+    used: 0,
+    badge,
+  });
   return {
     title: "Roue mise à jour",
     lines: [
       `${match.win ? "Victoire" : "Défaite"} avec ${match.championName} : ${entries
         .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
         .join(" · ")}`,
-      isMvp
-        ? `MVP de la partie : ${MVP_WHEEL_SPINS} lancer${MVP_WHEEL_SPINS > 1 ? "s" : ""} de roue.`
+      badge
+        ? `${badge} de la partie : ${MVP_WHEEL_SPINS} lancer${MVP_WHEEL_SPINS > 1 ? "s" : ""} de roue.`
         : `${WHEEL_SPINS} lancer${WHEEL_SPINS > 1 ? "s" : ""} de roue.`,
     ],
   };
@@ -1866,7 +2044,7 @@ function FillWheelDialog({
   }, [onClose]);
 
   const entries = buildWheelEntries(match, catalog);
-  const isMvp = match.rating?.badge === "MVP";
+  const badge = spinBadgeOf(match);
   const played = catalog.find((item) => normalize(item.id) === normalize(match.championName));
 
   // Rendue dans <body> : dans la page (animée avec transform), le position: fixed se calerait sur
@@ -1909,8 +2087,8 @@ function FillWheelDialog({
         </ul>
 
         <p className="wheel-hint">
-          {isMvp
-            ? `MVP de la partie : ${MVP_WHEEL_SPINS} lancer${MVP_WHEEL_SPINS > 1 ? "s" : ""}.`
+          {badge
+            ? `${badge} de la partie : ${MVP_WHEEL_SPINS} lancer${MVP_WHEEL_SPINS > 1 ? "s" : ""}.`
             : `${WHEEL_SPINS} lancer${WHEEL_SPINS > 1 ? "s" : ""}.`} La roue actuelle et ses lancers
           restants seront remplacés.
         </p>
@@ -1971,6 +2149,8 @@ type ScorePayload = {
   runsDone: number;
   games: number;
   topLevel: number;
+  // Champions différents capturés au moins une fois (LoLdex), toutes runs confondues.
+  dex: number;
   team: TeamMember[];
 };
 
@@ -1986,12 +2166,70 @@ type RankedPlayer = {
   runsDone: number;
   games: number;
   topLevel: number;
+  dex?: number; // absent tant que le joueur n'a pas renvoyé son score depuis l'ajout du LoLdex
   team?: TeamMember[]; // absent tant que le joueur n'a pas renvoyé son score depuis la mise à jour
   updatedAt: number;
 };
 
 const playerKey = (region: string, gameName: string, tagLine: string) =>
   `${region}:${gameName.trim().toLowerCase()}#${tagLine.trim().toLowerCase()}`;
+
+// Deux classements : par meilleur score (ordre du Worker) ou par LoLdex (le plus de champions
+// capturés ; à égalité, le meilleur score départage).
+type RankingMode = "score" | "dex";
+function rankPlayers(players: RankedPlayer[], mode: RankingMode) {
+  if (mode === "score") return players;
+  return [...players].sort(
+    (first, second) =>
+      (second.dex ?? 0) - (first.dex ?? 0) || second.bestScore - first.bestScore,
+  );
+}
+
+function RankingTabs({
+  mode,
+  onChange,
+}: {
+  mode: RankingMode;
+  onChange: (mode: RankingMode) => void;
+}) {
+  return (
+    <div className="wheel-modes ranking-tabs" role="group" aria-label="Type de classement">
+      <button
+        className={mode === "score" ? "active" : ""}
+        aria-pressed={mode === "score"}
+        onClick={() => onChange("score")}
+      >
+        Score
+      </button>
+      <button
+        className={mode === "dex" ? "active" : ""}
+        aria-pressed={mode === "dex"}
+        onClick={() => onChange("dex")}
+      >
+        LoLdex
+      </button>
+    </div>
+  );
+}
+
+// Avancement LoLdex d'un joueur : « 42 / 170 » et une barre.
+function DexProgress({ caught, total }: { caught: number | undefined; total: number }) {
+  if (caught === undefined) return <>–</>;
+  const percent = total ? Math.min(Math.round((caught / total) * 100), 100) : 0;
+  return (
+    <span className="ranking-dex" title={`${caught} champion${caught > 1 ? "s" : ""} capturé${caught > 1 ? "s" : ""}${total ? ` sur ${total}` : ""}`}>
+      <strong>
+        {caught}
+        {total > 0 && <small> / {total}</small>}
+      </strong>
+      {total > 0 && (
+        <i aria-hidden="true">
+          <b style={{ width: `${percent}%` }} />
+        </i>
+      )}
+    </span>
+  );
+}
 
 async function postScore(payload: ScorePayload): Promise<"ok" | "off" | "error"> {
   // En dev, les données sont fictives : rien n'est envoyé au classement public.
@@ -2018,6 +2256,7 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadedAt, setLoadedAt] = useState<number | null>(null);
+  const [mode, setMode] = useState<RankingMode>("score");
 
   async function load(signal?: AbortSignal) {
     setLoading(true);
@@ -2049,7 +2288,8 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
     return () => controller.abort();
   }, []);
 
-  const me = players?.findIndex(
+  const ranked = players ? rankPlayers(players, mode) : null;
+  const me = ranked?.findIndex(
     (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
   );
 
@@ -2061,11 +2301,14 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
             <Icon name="trophy" size={16} />
             CLASSEMENT
           </div>
-          <h1>Les meilleurs joueurs</h1>
+          <h1>{mode === "score" ? "Les meilleurs joueurs" : "Les plus grands collectionneurs"}</h1>
           <p>
-            Classés par meilleur score sur une run. Ton score est envoyé automatiquement après
-            chaque synchronisation.
+            {mode === "score"
+              ? "Classés par meilleur score sur une run."
+              : "Classés par nombre de champions capturés dans le LoLdex, toutes runs confondues."}{" "}
+            Tes chiffres sont envoyés automatiquement après chaque synchronisation.
           </p>
+          <RankingTabs mode={mode} onChange={setMode} />
         </div>
         <button className="primary-button" onClick={() => load()} disabled={loading}>
           <Icon name="sync" size={18} />
@@ -2088,14 +2331,15 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
         </p>
       )}
 
-      {players && players.length > 0 && (
+      {ranked && ranked.length > 0 && (
         <div className="ranking-scroll">
-          <table className="ranking-table">
+          <table className={`ranking-table by-${mode}`}>
             <thead>
               <tr>
                 <th>#</th>
                 <th>Joueur</th>
                 <th>Meilleur score</th>
+                <th>LoLdex</th>
                 <th>Run en cours</th>
                 <th>Équipe</th>
                 <th>Runs</th>
@@ -2104,7 +2348,7 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
               </tr>
             </thead>
             <tbody>
-              {players.map((player, index) => (
+              {ranked.map((player, index) => (
                 <tr
                   key={playerKey(player.region, player.gameName, player.tagLine)}
                   className={index === me ? "me" : undefined}
@@ -2115,6 +2359,9 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
                     <small>#{player.tagLine}</small>
                   </td>
                   <td className="score">{player.bestScore}</td>
+                  <td className="dex">
+                    <DexProgress caught={player.dex} total={catalog.length} />
+                  </td>
                   <td>{player.currentScore}</td>
                   <td className="ranking-team">
                     {player.team && player.team.length > 0 ? (
@@ -3972,7 +4219,8 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
                 <b>
                   {WHEEL_SPINS} lancer{WHEEL_SPINS > 1 ? "s" : ""}
                 </b>{" "}
-                par victoire, <b>{MVP_WHEEL_SPINS}</b> si tu es MVP. Le champion tiré rejoint
+                par partie, <b>{MVP_WHEEL_SPINS}</b> si tu es MVP (meilleur joueur d'une victoire) ou ACE
+                (meilleur joueur d'une défaite). Le champion tiré rejoint
                 l'équipe. Un champion déjà dans l'équipe ne peut pas être capturé. Équipe complète :
                 pas de lancer.
               </li>
@@ -4064,6 +4312,18 @@ function DashboardPage({
     players?.findIndex(
       (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
     ) ?? -1;
+  // Carte « Classement » : par score ou par LoLdex.
+  const [rankingMode, setRankingMode] = useState<RankingMode>("score");
+  const ranked = players ? rankPlayers(players, rankingMode) : null;
+  const myRankedIndex =
+    ranked?.findIndex(
+      (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
+    ) ?? -1;
+  const myDexIndex = players
+    ? rankPlayers(players, "dex").findIndex(
+        (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
+      )
+    : -1;
   const findChampion = (id: string) =>
     catalog.find((champion) => normalize(champion.id) === normalize(id));
   const championName = (id: string) => findChampion(id)?.name ?? id;
@@ -4206,7 +4466,10 @@ function DashboardPage({
           <i aria-hidden="true">
             <b style={{ width: `${dexPercent}%` }} />
           </i>
-          <em>{dexPercent} % capturés</em>
+          <em>
+            {dexPercent} % capturés
+            {myDexIndex >= 0 && ` · ${myDexIndex + 1}${myDexIndex === 0 ? "er" : "e"} au classement`}
+          </em>
         </button>
       </div>
 
@@ -4268,8 +4531,9 @@ function DashboardPage({
           <header>
             <div>
               <span className="runlog-tag">Classement</span>
-              <h2>Meilleurs scores</h2>
+              <h2>{rankingMode === "score" ? "Meilleurs scores" : "LoLdex"}</h2>
             </div>
+            <RankingTabs mode={rankingMode} onChange={setRankingMode} />
             <button className="wheel-link" onClick={() => onNavigate("ranking")}>
               Tout voir
             </button>
@@ -4278,17 +4542,19 @@ function DashboardPage({
             <p className="runlog-empty">Classement indisponible pour l'instant.</p>
           ) : !players ? (
             <p className="runlog-empty">Chargement…</p>
-          ) : players.length === 0 ? (
+          ) : !ranked || ranked.length === 0 ? (
             <p className="runlog-empty">Personne n'est encore classé.</p>
           ) : (
             <ol className="dashboard-ranking">
               {[
-                ...players.slice(0, 5).map((player, index) => ({ player, index })),
-                ...(myIndex >= 5 ? [{ player: players[myIndex], index: myIndex }] : []),
+                ...ranked.slice(0, 5).map((player, index) => ({ player, index })),
+                ...(myRankedIndex >= 5
+                  ? [{ player: ranked[myRankedIndex], index: myRankedIndex }]
+                  : []),
               ].map(({ player, index }) => (
                 <li
                   key={`${player.region}-${player.gameName}-${player.tagLine}`}
-                  className={index === myIndex ? "me" : ""}
+                  className={index === myRankedIndex ? "me" : ""}
                   tabIndex={0}
                 >
                   <b>{index + 1}</b>
@@ -4296,7 +4562,18 @@ function DashboardPage({
                     {player.gameName}
                     <small>#{player.tagLine}</small>
                   </span>
-                  <strong>{player.bestScore} pts</strong>
+                  <strong>
+                    {rankingMode === "score" ? (
+                      `${player.bestScore} pts`
+                    ) : player.dex === undefined ? (
+                      "–"
+                    ) : (
+                      <>
+                        {player.dex}
+                        <small> / {catalog.length || "–"}</small>
+                      </>
+                    )}
+                  </strong>
                   {/* Équipe actuelle du joueur, au survol (ou au focus clavier). */}
                   <div className="dashboard-ranking-team" role="tooltip">
                     {player.team && player.team.length > 0 ? (
@@ -5405,6 +5682,9 @@ export default function App({ account }: { account: Account }) {
     document.title = "Nuzlol du pauvre";
   }, []);
 
+  // LoLdex (déclaré ici : l'envoi du score au classement en dépend).
+  const [dex, setDex] = useState<Dex>(loadDex);
+
   // Envoie le score au classement quelques instants après chaque changement.
   useEffect(() => {
     if (!syncedAccount || scoreboardOff.current || !RIOT_PROXY_URL) return;
@@ -5427,6 +5707,7 @@ export default function App({ account }: { account: Account }) {
         (runLog.current.games ?? 0) +
         runLog.history.reduce((sum, record) => sum + (record.games ?? 0), 0),
       topLevel: Math.max(...levels),
+      dex: Object.keys(dex).length,
       // Champions encore disponibles dans l'équipe (vide hors run).
       team: run.started
         ? inventory.map((champion) => ({
@@ -5445,7 +5726,7 @@ export default function App({ account }: { account: Account }) {
       else if (outcome === "ok") lastScoreSent.current = signature;
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [syncedAccount, runLog, inventory, run.started]);
+  }, [syncedAccount, runLog, inventory, run.started, dex]);
 
   // Le compte saisi est conservé, avec les dernières parties déjà récupérées.
   useEffect(() => {
@@ -5472,7 +5753,6 @@ export default function App({ account }: { account: Account }) {
   }, [runLog]);
 
   // LoLdex : chaque nouvelle capture (équipe, pertes, starters) y est ajoutée et enregistrée.
-  const [dex, setDex] = useState<Dex>(loadDex);
   useEffect(() => {
     const next = mergeDex(dex, collectCaptures(runLog, inventory));
     if (!next) return;
