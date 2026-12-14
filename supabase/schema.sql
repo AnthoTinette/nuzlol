@@ -120,5 +120,50 @@ insert into public.game_settings (key, value, description) values
   ('defeat_assist_percent', 1, 'Après une défaite : part de la roue par assist, partagée entre les champions tués, en % (0 à 100).'),
   ('wheel_spins',        1,    'Lancers de roue après une victoire (entier, 1 à 10).'),
   ('mvp_wheel_spins',    2,    'Lancers de roue après une victoire MVP (entier, 1 à 10).'),
-  ('streak_for_reward',  3,    'Victoires d''affilée pour gagner un champion aléatoire (entier, 1 à 50).')
+  ('streak_for_reward',  3,    'Victoires d''affilée pour gagner un champion aléatoire (entier, 1 à 50).'),
+  ('item_drop_percent',  25,   'Chance de trouver un objet après une victoire, en % ; une victoire MVP ou ACE en donne toujours un (0 à 100).')
 on conflict (key) do nothing;
+
+-- Objets à trouver après les victoires (sac d'objets de la run), modifiables dans
+-- Supabase > Table Editor > game_items. Les changements s'appliquent au prochain chargement de
+-- l'application. Une ligne invalide est ignorée (avertissement dans la console) ; si la table est
+-- vide ou illisible, le catalogue par défaut du code (src/items.ts) est utilisé.
+--   id          : identifiant stable, gardé dans le sac des joueurs : ne pas le renommer.
+--   effect      : 'fatigue' ou 'boredom' (un autre effet demande d'être codé dans src/items.ts).
+--   amount      : quantité retirée de la jauge (entier, 1 à 30) ; vide (null) : remet la jauge à 0.
+--                 Un champion épuisé n'est rétabli que si sa fatigue retombe à 0.
+--   weight      : chance relative d'être l'objet trouvé (0 : ne tombe plus, mais reste utilisable).
+--   enabled     : false retire l'objet du jeu, y compris des sacs (sans le supprimer).
+--   sort        : ordre d'affichage dans le sac.
+-- La chance de trouver un objet est le réglage item_drop_percent de game_settings.
+-- Lecture pour tous ; aucune règle d'écriture : seuls le tableau de bord Supabase et le
+-- SQL Editor peuvent les modifier.
+create table if not exists public.game_items (
+  id text primary key check (char_length(id) between 1 and 40),
+  name text not null,
+  icon text not null default '🎁',
+  description text not null default '',
+  effect text not null check (effect in ('fatigue', 'boredom')),
+  amount integer check (amount between 1 and 30),
+  weight numeric not null default 1 check (weight >= 0),
+  enabled boolean not null default true,
+  sort integer not null default 0,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.game_items enable row level security;
+
+drop policy if exists "game_items_read" on public.game_items;
+create policy "game_items_read" on public.game_items
+  for select to anon, authenticated using (true);
+
+drop trigger if exists game_items_touch on public.game_items;
+create trigger game_items_touch before update on public.game_items
+  for each row execute function public.touch_updated_at();
+
+-- Objets de départ (n'écrase pas un objet déjà modifié).
+insert into public.game_items (id, name, icon, description, effect, amount, weight, sort) values
+  ('potion', 'Potion de repos',   '🧪', 'Fatigue −3. Un champion épuisé n''est rétabli que si sa fatigue retombe à 0.', 'fatigue', 3,    55, 1),
+  ('remedy', 'Remède anti-ennui', '🍬', 'Ennui remis à 0 : le champion ne pense plus à s''enfuir.',                    'boredom', null, 30, 2),
+  ('elixir', 'Élixir de vigueur', '⚗️', 'Fatigue remise à 0 : même épuisé, le champion peut de nouveau être joué.',    'fatigue', null, 15, 3)
+on conflict (id) do nothing;

@@ -99,6 +99,7 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
       games: 14,
       winStreak: 2, // une victoire de plus déclenche le tirage de récompense
       streakReward: false,
+      items: { potion: 2, remedy: 1, elixir: 1 }, // sac d'objets de la run
     },
     history: [
       {

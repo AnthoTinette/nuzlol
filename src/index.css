@@ -338,6 +338,152 @@ main {
   border-top: 4px solid #f2c14e;
 }
 
+/* Sac d'objets de la run (onglet Inventaire). */
+.item-bag {
+  margin: -12px 0 32px;
+  padding: 14px 18px;
+  border: 1px solid var(--ink);
+  border-left: 4px solid #5fa8a0;
+}
+
+.item-bag > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 10px;
+}
+
+.item-bag > header strong {
+  font-size: 14px;
+}
+
+.item-bag > header span,
+.item-bag-empty {
+  margin: 0;
+  opacity: 0.7;
+  font-size: 12px;
+}
+
+.item-bag ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item-bag li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgb(var(--shadow-rgb) / 0.18);
+  border-radius: 8px;
+  background: rgba(95, 168, 160, 0.08);
+}
+
+.item-bag li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.item-bag li strong {
+  font-size: 13px;
+}
+
+.item-bag li strong em {
+  font-style: normal;
+  opacity: 0.65;
+}
+
+.item-bag li p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  opacity: 0.75;
+}
+
+.item-bag li .primary-button {
+  flex: none;
+  padding: 8px 14px;
+}
+
+.item-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: rgba(95, 168, 160, 0.2);
+  font-size: 22px;
+}
+
+.item-bag-notice {
+  margin: 10px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.item-modal {
+  border-top: 4px solid #5fa8a0;
+}
+
+.item-targets {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item-targets button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 10px 6px 6px;
+  border: 1px solid rgb(var(--shadow-rgb) / 0.2);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.item-targets button:hover:not(:disabled) {
+  border-color: #5fa8a0;
+  background: rgba(95, 168, 160, 0.12);
+}
+
+.item-targets button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.item-targets img {
+  width: 64px;
+  height: 40px;
+  border-radius: 5px;
+  object-fit: cover;
+  object-position: 70% 20%;
+}
+
+.item-targets span {
+  display: grid;
+}
+
+.item-targets strong {
+  font-size: 13px;
+}
+
+.item-targets small {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
 .draw-page,
 .inventory-page,
 .wheel-page,

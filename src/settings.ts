@@ -39,6 +39,8 @@ export let WHEEL_SPINS = 1;
 export let MVP_WHEEL_SPINS = 2;
 // Victoires d'affilée nécessaires pour gagner le tirage d'un champion aléatoire.
 export let STREAK_FOR_REWARD = 3;
+// Chance (en %) de trouver un objet après une victoire. Une victoire MVP ou ACE en donne toujours un.
+export let ITEM_DROP_PERCENT = 25;
 
 type Spec = { min: number; max: number; integer: boolean; set: (value: number) => void };
 
@@ -62,6 +64,7 @@ const SPECS: Record<string, Spec> = {
   wheel_spins: { min: 1, max: 10, integer: true, set: (v) => (WHEEL_SPINS = v) },
   mvp_wheel_spins: { min: 1, max: 10, integer: true, set: (v) => (MVP_WHEEL_SPINS = v) },
   streak_for_reward: { min: 1, max: 50, integer: true, set: (v) => (STREAK_FOR_REWARD = v) },
+  item_drop_percent: { min: 0, max: 100, integer: false, set: (v) => (ITEM_DROP_PERCENT = v) },
 };
 
 // Lit la table et applique les valeurs valides. Ne bloque jamais l'application : en cas d'erreur

@@ -4,10 +4,12 @@ import { championColors } from "./championColors";
 import { cloudStorage, getSaveStatus, onSaveStatus, type SaveStatus } from "./storage";
 import { createPortal } from "react-dom";
 import DevTools from "./DevTools";
+import { applyItem, itemDef, itemUsable, ITEMS, type ItemBag, type ItemDef } from "./items";
 import {
   ASSIST_PERCENT,
   DEFEAT_ASSIST_PERCENT,
   DEFEAT_KILL_PERCENT,
+  ITEM_DROP_PERCENT,
   KILL_PERCENT,
   LOSS_POINTS,
   MAX_BOREDOM,
@@ -95,6 +97,43 @@ function playableIds(team: { id: string; overexposure: number; exhausted?: boole
   return new Set(
     team.filter((champion) => champion.overexposure === least).map((champion) => champion.id),
   );
+}
+
+// ---------- Objets ----------
+// Trouvés après certaines victoires (ITEM_DROP_PERCENT, toujours en MVP ou ACE), gardés dans le sac
+// de la run en cours et utilisés sur un champion de l'équipe. Le sac se vide à la fin de la run.
+// Le catalogue (nom, effet, chance d'être tiré) vient de la table game_items : voir items.ts.
+
+// Nombre pseudo-aléatoire stable dans [0, 1) tiré d'un texte (FNV-1a) : une même partie donne
+// toujours le même résultat, même si elle est recomptée.
+function stableRandom(text: string) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) / 2 ** 32;
+}
+
+// Objet trouvé après une partie : jamais sur une défaite, toujours sur une victoire MVP ou ACE.
+function itemDropOf(match: MatchSummary): string | null {
+  if (!match.win) return null;
+  const guaranteed = Boolean(match.rating?.badge);
+  if (!guaranteed && stableRandom(`${match.id}:drop`) * 100 >= ITEM_DROP_PERCENT) return null;
+  const total = ITEMS.reduce((sum, item) => sum + item.weight, 0);
+  if (total <= 0) return null;
+  let roll = stableRandom(`${match.id}:item`) * total;
+  for (const item of ITEMS) {
+    roll -= item.weight;
+    if (roll < 0) return item.id;
+  }
+  return null;
+}
+
+function addItems(bag: ItemBag | undefined, items: string[]): ItemBag {
+  const next = { ...(bag ?? {}) };
+  for (const id of items) next[id] = (next[id] ?? 0) + 1;
+  return next;
 }
 
 // Le niveau monte d'un cran à chaque partie gagnée avec le champion.
@@ -3182,6 +3221,8 @@ type CurrentRun = {
   // Score après chaque partie (graphique du dashboard). Absent des runs commencées avant cette
   // fonctionnalité : le premier point reprend alors le score déjà acquis (legacy).
   curve?: ScorePoint[];
+  // Sac d'objets de la run (absent tant qu'aucun n'a été trouvé).
+  items?: ItemBag;
 };
 type Milestone = { points: number; at: number };
 // Variation de points d'une partie (ou d'un retrait manuel, sans `game`).
@@ -5016,6 +5057,7 @@ type SyncOutcome = {
   rested: string[]; // champions qui ne sont plus épuisés (fatigue retombée à 0)
   blocked: { id: string; name: string; at: number }[]; // parties non comptées : champion épuisé joué
   steps: ScoreStep[]; // points de chaque partie comptée, dans l'ordre
+  drops: { item: string; badge?: SpinBadge }[]; // objets trouvés, dans l'ordre des parties
 };
 
 // Rejoue les parties dans l'ordre : chaque champion présent à la fin d'une partie qu'il n'a pas
@@ -5051,6 +5093,7 @@ function applyMatches(
   const restedNow = new Set<string>();
   const blocked: { id: string; name: string; at: number }[] = [];
   const steps: ScoreStep[] = [];
+  const drops: SyncOutcome["drops"] = [];
 
   for (const match of ordered) {
     const eligible = team.filter((champion) => match.playedAt > champion.syncedAt);
@@ -5086,6 +5129,8 @@ function applyMatches(
     }
     counted += 1;
     const pointsBefore = pointsTotal(points);
+    const drop = itemDropOf(match);
+    if (drop) drops.push({ item: drop, badge: spinBadgeOf(match) });
 
     // Série de victoires : à STREAK_FOR_REWARD, le joueur gagne un tirage aléatoire. La série
     // continue ensuite sans offrir d'autre tirage tant que celui-ci n'a pas été utilisé.
@@ -5181,6 +5226,7 @@ function applyMatches(
     rested: team.filter((champion) => restedNow.has(champion.id)).map((c) => c.name),
     blocked,
     steps,
+    drops,
   };
 }
 
@@ -5214,6 +5260,14 @@ function buildSyncReport(
   outcome.levelUps.forEach(({ name, to }) =>
     lines.push({ kind: "level", text: `${name} passe au niveau ${to}.` }),
   );
+  outcome.drops.forEach(({ item, badge }) => {
+    const def = itemDef(item);
+    if (!def) return;
+    lines.push({
+      kind: "level",
+      text: `Objet trouvé${badge ? ` (victoire ${badge})` : ""} : ${def.icon} ${def.name}. Utilise-le depuis l'onglet Inventaire.`,
+    });
+  });
   const delta = pointsTotal(outcome.points);
   if (outcome.counted && (delta !== 0 || scoreAfter !== 0)) {
     const parts = [
@@ -5305,6 +5359,141 @@ function buildSyncReport(
 }
 
 // Popup de la série de victoires : le joueur tire un champion aléatoire qui rejoint son équipe.
+// Sac d'objets de la run, dans l'onglet Inventaire.
+function ItemBagPanel({
+  items,
+  team,
+  onUse,
+}: {
+  items: ItemBag;
+  team: InventoryChampion[];
+  onUse: (item: string, championId: string) => void;
+}) {
+  const [using, setUsing] = useState<ItemDef | null>(null);
+  const [notice, setNotice] = useState("");
+  const owned = ITEMS.filter((item) => (items[item.id] ?? 0) > 0);
+
+  return (
+    <section className="item-bag" aria-label="Sac d'objets">
+      <header>
+        <strong>Sac d'objets</strong>
+        <span>
+          {ITEM_DROP_PERCENT}% de chance par victoire, objet garanti en MVP ou ACE · le sac se vide à
+          la fin de la run
+        </span>
+      </header>
+      {owned.length ? (
+        <ul>
+          {owned.map((item) => (
+            <li key={item.id}>
+              <span className="item-icon" aria-hidden="true">
+                {item.icon}
+              </span>
+              <div>
+                <strong>
+                  {item.name} <em>×{items[item.id]}</em>
+                </strong>
+                <p>{item.description}</p>
+              </div>
+              <button
+                className="primary-button"
+                onClick={() => {
+                  setNotice("");
+                  setUsing(item);
+                }}
+                disabled={!team.some((champion) => itemUsable(item, champion))}
+                title={team.some((champion) => itemUsable(item, champion)) ? undefined : "Aucun champion n'en a besoin"}
+              >
+                Utiliser
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="item-bag-empty">Aucun objet pour l'instant : gagne des parties pour en trouver.</p>
+      )}
+      {notice && <p className="item-bag-notice">{notice}</p>}
+      {using && (
+        <ItemUseDialog
+          item={using}
+          team={team}
+          onPick={(champion) => {
+            onUse(using.id, champion.id);
+            const after = applyItem(using, champion);
+            setNotice(
+              `${using.icon} ${using.name} utilisé sur ${champion.name} : fatigue ${after.overexposure}/${MAX_OVEREXPOSURE}, ennui ${after.boredom}/${MAX_BOREDOM}${champion.exhausted && !after.exhausted ? ", il n'est plus épuisé" : ""}.`,
+            );
+            setUsing(null);
+          }}
+          onClose={() => setUsing(null)}
+        />
+      )}
+    </section>
+  );
+}
+
+function ItemUseDialog({
+  item,
+  team,
+  onPick,
+  onClose,
+}: {
+  item: ItemDef;
+  team: InventoryChampion[];
+  onPick: (champion: InventoryChampion) => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal item-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="item-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+        <div className="eyebrow">
+          {item.icon} {item.name.toUpperCase()}
+        </div>
+        <h2 id="item-title">Sur quel champion ?</h2>
+        <p>{item.description}</p>
+        <ul className="item-targets">
+          {team.map((champion) => {
+            const usable = itemUsable(item, champion);
+            return (
+              <li key={champion.id}>
+                <button
+                  onClick={() => onPick(champion)}
+                  disabled={!usable}
+                  title={usable ? `Utiliser sur ${champion.name}` : "N'en a pas besoin"}
+                >
+                  <img src={imageUrl(champion.id)} alt="" />
+                  <span>
+                    <strong>{champion.name}</strong>
+                    <small>
+                      {champion.exhausted ? "Épuisé · " : ""}Fatigue {champion.overexposure}/
+                      {MAX_OVEREXPOSURE} · Ennui {champion.boredom}/{MAX_BOREDOM}
+                    </small>
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 function StreakRewardDialog({
   teamFull,
   onDraw,
@@ -6486,6 +6675,19 @@ export default function App({ account }: { account: Account }) {
         }));
         if (outcome.rewardEarned) setRewardOpen(true);
       }
+      // Objets trouvés : dans le sac de la run, tant qu'elle continue (dernière chance comprise).
+      if (outcome.drops.length && (outcome.inventory.length || lastChance)) {
+        setRunLog((log) => ({
+          ...log,
+          current: {
+            ...log.current,
+            items: addItems(
+              log.current.items,
+              outcome.drops.map((drop) => drop.item),
+            ),
+          },
+        }));
+      }
       const scoreAfter = Math.max(
         0,
         (latest.current.runLog.current.points ?? 0) + pointsTotal(outcome.points),
@@ -6503,6 +6705,25 @@ export default function App({ account }: { account: Account }) {
     } finally {
       if (!controller.signal.aborted) setSyncing(false);
     }
+  }
+
+  // Utilise un objet du sac sur un champion de l'équipe.
+  function consumeItem(item: string, championId: string) {
+    const { inventory: current, runLog: log } = latest.current;
+    const count = log.current.items?.[item] ?? 0;
+    const champion = current.find((candidate) => candidate.id === championId);
+    const def = itemDef(item);
+    if (count <= 0 || !champion || !def || !itemUsable(def, champion)) return;
+    setInventory(
+      current.map((candidate) => (candidate === champion ? applyItem(def, candidate) : candidate)),
+    );
+    setRunLog((state) => ({
+      ...state,
+      current: {
+        ...state.current,
+        items: { ...state.current.items, [item]: (state.current.items?.[item] ?? 0) - 1 },
+      },
+    }));
   }
 
   const totalChampions = inventory.reduce((total, item) => total + item.quantity, 0);
@@ -6823,6 +7044,18 @@ export default function App({ account }: { account: Account }) {
                 </div>
                 <div className="rule-line">
                   <span>
+                    <Icon name="archive" size={16} />
+                  </span>
+                  <div>
+                    <strong>Objets</strong>
+                    <p>
+                      {ITEM_DROP_PERCENT}% de chance par victoire, garanti en MVP/ACE · à utiliser
+                      sur ton équipe (fatigue, ennui)
+                    </p>
+                  </div>
+                </div>
+                <div className="rule-line">
+                  <span>
                     <Icon name="dice" size={16} />
                   </span>
                   <div>
@@ -7027,6 +7260,10 @@ export default function App({ account }: { account: Account }) {
                 Tirer mon champion
               </button>
             </div>
+          )}
+
+          {run.started && (
+            <ItemBagPanel items={runLog.current.items ?? {}} team={inventory} onUse={consumeItem} />
           )}
 
           {inventory.length ? (
