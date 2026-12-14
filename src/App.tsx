@@ -1819,19 +1819,9 @@ const RIOT_PROXY_URL = "https://riot-history.nuzlol-app.workers.dev/"; // ex. ht
 const RIOT_PROXY_KEY = ""; // inutile avec le Worker Cloudflare : laisser vide
 const HISTORY_STORAGE_KEY = "rift-vault-history";
 
-const regions = [
-  { id: "euw1", label: "EUW" },
-  { id: "eun1", label: "EUNE" },
-  { id: "na1", label: "NA" },
-  { id: "br1", label: "BR" },
-  { id: "la1", label: "LAN" },
-  { id: "la2", label: "LAS" },
-  { id: "kr", label: "KR" },
-  { id: "jp1", label: "JP" },
-  { id: "tr1", label: "TR" },
-  { id: "ru", label: "RU" },
-  { id: "oc1", label: "OCE" },
-];
+// L'application n'est ouverte qu'aux joueurs EUW pour le moment : plus de choix du serveur. Le
+// Worker accepte les autres serveurs, il suffira de réintroduire un choix pour les ouvrir.
+const REGION = "euw1";
 
 const queueLabels: Record<number, string> = {
   400: "Normale",
@@ -5862,7 +5852,7 @@ export default function App({ account }: { account: Account }) {
   const scoreboardOff = useRef(false);
   const lastScoreSent = useRef("");
   const [riotId, setRiotId] = useState(() => loadStoredHistory().riotId);
-  const [region, setRegion] = useState(() => loadStoredHistory().region);
+  const region = REGION;
   const [fledAlert, setFledAlert] = useState<FledChampion[] | null>(null);
   // Popup du tirage gagné par une série de victoires.
   const [rewardOpen, setRewardOpen] = useState(false);
@@ -6563,18 +6553,6 @@ export default function App({ account }: { account: Account }) {
                 if (event.key === "Enter") syncInventory();
               }}
             />
-            <select
-              aria-label="Serveur"
-              value={region}
-              disabled={syncing}
-              onChange={(event) => setRegion(event.target.value)}
-            >
-              {regions.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
             <button
               className="sync-button"
               onClick={syncInventory}

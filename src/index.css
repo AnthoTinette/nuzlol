@@ -3366,8 +3366,7 @@ body.wheel-result-open #root {
   gap: 6px;
 }
 
-.riot-field input,
-.riot-field select {
+.riot-field input {
   height: 38px;
   border: 1px solid var(--line);
   border-radius: 0;
@@ -3382,18 +3381,12 @@ body.wheel-result-open #root {
   min-width: 0;
 }
 
-.riot-field select {
-  width: 70px;
-}
-
-.riot-field input:focus,
-.riot-field select:focus {
+.riot-field input:focus {
   outline: 2px solid var(--ink);
   outline-offset: -1px;
 }
 
-.riot-field input:disabled,
-.riot-field select:disabled {
+.riot-field input:disabled {
   opacity: 0.6;
 }
 
@@ -5112,14 +5105,25 @@ body.wheel-result-open #root {
   --frame: #e4e8ed;
 }
 
-.lodex-grid > li.seen .lodex-card,
-.lodex-grid > li.caught .lodex-card {
+/* Aperçue : couleur du champion discrète, illustration à moitié désaturée, encart sombre. La carte
+   capturée garde tout son éclat, pour que les deux états se distinguent d'un coup d'œil. */
+.lodex-grid > li.seen .lodex-card {
   background:
-    linear-gradient(160deg, rgba(255, 255, 255, 0.14), transparent 45%),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.08), transparent 45%),
     linear-gradient(
       180deg,
-      color-mix(in srgb, var(--champion-color, #8c7a4e) 60%, #3a4049),
-      #3a4049 75%
+      color-mix(in srgb, var(--champion-color, #8c7a4e) 34%, #3a4049),
+      #363c45 70%
+    );
+}
+
+.lodex-grid > li.caught .lodex-card {
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.18), transparent 45%),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--champion-color, #8c7a4e) 78%, #3a4049),
+      color-mix(in srgb, var(--champion-color, #8c7a4e) 22%, #3a4049) 80%
     );
 }
 
@@ -5310,6 +5314,21 @@ body.wheel-result-open #root {
   font-weight: 700;
 }
 
+/* Aperçue : encart translucide au lieu du parchemin réservé aux captures. */
+.lodex-grid > li.seen .lodex-text {
+  background: rgba(0, 0, 0, 0.28);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  color: #d9d6cf;
+}
+
+.lodex-grid > li.seen .lodex-text span {
+  color: #aeb2b8;
+}
+
+.lodex-grid > li.seen .lodex-text em {
+  color: #c9b68a;
+}
+
 .lodex-grid > li.missing .lodex-text {
   background: linear-gradient(180deg, #5b616a, #4b5059);
   box-shadow:
@@ -5350,6 +5369,36 @@ body.wheel-result-open #root {
 
 .lodex-grid > li.missing:hover .lodex-art img {
   opacity: 0.7;
+}
+
+/* Aperçu : illustration ternie, qui reprend ses couleurs au survol. */
+.lodex-grid > li.seen .lodex-art img {
+  filter: saturate(0.45) brightness(0.85);
+}
+
+.lodex-grid > li.seen:hover .lodex-art img {
+  filter: saturate(0.8) brightness(0.95);
+}
+
+/* Capturé : pastille argentée cochée dans le coin de l'illustration. */
+.lodex-grid > li.caught .lodex-art::after {
+  content: "✓";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ffffff, #b9c0c9 55%, #eef1f4);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.45),
+    0 1px 3px rgba(0, 0, 0, 0.5);
+  color: #2b3038;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
 }
 
 
