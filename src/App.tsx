@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Account } from "./AuthGate";
+import { championColors } from "./championColors";
 import { cloudStorage, getSaveStatus, onSaveStatus, type SaveStatus } from "./storage";
 import { createPortal } from "react-dom";
 import DevTools from "./DevTools";
@@ -54,29 +55,9 @@ type DdragonChampion = {
 const DDRAGON = "https://ddragon.leagueoflegends.com";
 const DEFAULT_COLOR = "#596b68";
 
-// Data Dragon ne fournit pas de couleur : ces surcharges locales sont prioritaires.
-const championOverrides: Record<string, { color: string }> = {
-  Garen: { color: "#9D352C" },
-  Camille: { color: "#486572" },
-  Ornn: { color: "#963725" },
-  Fiora: { color: "#78648A" },
-  Graves: { color: "#6F4936" },
-  Diana: { color: "#606E8D" },
-  JarvanIV: { color: "#8B7041" },
-  Ekko: { color: "#547E73" },
-  Ahri: { color: "#9A4455" },
-  Yasuo: { color: "#516A73" },
-  Syndra: { color: "#59446D" },
-  Viktor: { color: "#80604B" },
-  Jhin: { color: "#703A40" },
-  Kaisa: { color: "#654A72" },
-  Caitlyn: { color: "#536982" },
-  Ezreal: { color: "#8A7142" },
-  Thresh: { color: "#47766D" },
-  Leona: { color: "#8D6740" },
-  Braum: { color: "#497486" },
-  Nami: { color: "#427B83" },
-};
+// Data Dragon ne fournit pas de couleur : chaque champion a la sienne, calculée depuis son
+// illustration (src/championColors.ts, npm run champion-colors). DEFAULT_COLOR ne sert qu'aux
+// champions sortis après le dernier calcul.
 
 async function fetchChampions(signal?: AbortSignal): Promise<Champion[]> {
   const versionsResponse = await fetch(`${DDRAGON}/api/versions.json`, { signal });
@@ -91,12 +72,11 @@ async function fetchChampions(signal?: AbortSignal): Promise<Champion[]> {
 
   return Object.values(catalog.data as Record<string, DdragonChampion>)
     .map((champion) => {
-      const override = championOverrides[champion.id];
       return {
         id: champion.id,
         name: champion.name,
         title: champion.title.charAt(0).toUpperCase() + champion.title.slice(1),
-        color: override?.color ?? DEFAULT_COLOR,
+        color: championColors[champion.id] ?? DEFAULT_COLOR,
       };
     })
     .sort((first, second) => first.name.localeCompare(second.name, "fr"));

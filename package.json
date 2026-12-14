@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "champion-colors": "node scripts/champion-colors.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
