@@ -675,6 +675,139 @@ function carouselLayout(entries: WheelEntry[]) {
   return { tiles, length, lead, cycles, copies };
 }
 
+// ---------- Sons ----------
+// Effets sonores de la bibliothèque d'ElevenLabs (public/sounds). Chaque fichier enchaîne plusieurs
+// clics séparés par des silences : on ne joue qu'un extrait court autour de l'un d'eux, choisi au
+// hasard, avec un fondu de sortie. Tous les sons partagent un seul contexte audio.
+let clipAudio: AudioContext | null = null;
+
+// Démarre (ou relance) l'audio. Les navigateurs ne l'autorisent qu'après une action de
+// l'utilisateur sur la page : appelé avant cela, il reste muet sans erreur.
+function audioContext() {
+  try {
+    clipAudio ??= new AudioContext();
+    if (clipAudio.state === "suspended") void clipAudio.resume();
+    return clipAudio;
+  } catch {
+    return null;
+  }
+}
+
+function createClipSound({
+  file,
+  hints,
+  length,
+  volume,
+  minGapMs = 0,
+}: {
+  file: string;
+  // Position approximative (en secondes) des clics à utiliser dans le fichier.
+  hints: number[];
+  // Durée de l'extrait joué, en secondes.
+  length: number;
+  volume: number;
+  // Écart minimum entre deux lectures, pour ne pas saturer quand les déclenchements s'enchaînent.
+  minGapMs?: number;
+}) {
+  const url = `${import.meta.env.BASE_URL}sounds/${file}`;
+  let download: Promise<ArrayBuffer> | null = null;
+  let decoding: Promise<void> | null = null;
+  let buffer: AudioBuffer | null = null;
+  let starts: number[] = [];
+  let lastAt = 0;
+
+  // Téléchargement seul (sans audio, donc possible avant tout clic), pour être prêt à temps.
+  function preload() {
+    download ??= fetch(url).then((response) => {
+      if (!response.ok) throw new Error(String(response.status));
+      return response.arrayBuffer();
+    });
+    download.catch(() => {
+      download = null;
+    });
+    return download;
+  }
+
+  // Décode le fichier une fois, puis repère le début exact de chaque clic : le premier
+  // échantillon qui dépasse 10 % du maximum autour de la position indiquée.
+  function decode(audio: AudioContext) {
+    decoding ??= preload()
+      // decodeAudioData vide le tampon qu'on lui passe : on lui donne une copie.
+      .then((data) => audio.decodeAudioData(data.slice(0)))
+      .then((decoded) => {
+        const samples = decoded.getChannelData(0);
+        const rate = decoded.sampleRate;
+        starts = hints.map((hint) => {
+          const from = Math.max(Math.floor((hint - 0.05) * rate), 0);
+          const to = Math.min(Math.floor((hint + 0.05) * rate), samples.length);
+          let peak = 0;
+          for (let index = from; index < to; index++) peak = Math.max(peak, Math.abs(samples[index]));
+          let onset = from;
+          while (onset < to && Math.abs(samples[onset]) < peak * 0.1) onset++;
+          return Math.max(onset / rate - 0.003, 0);
+        });
+        buffer = decoded;
+      })
+      .catch(() => {
+        // Son indisponible : silence (on retentera au prochain appel).
+        decoding = null;
+      });
+  }
+
+  // À appeler dans un clic : démarre l'audio et prépare le son pour les lectures suivantes.
+  function unlock() {
+    const audio = audioContext();
+    if (audio) decode(audio);
+  }
+
+  function play() {
+    const now = performance.now();
+    if (now - lastAt < minGapMs) return;
+    const audio = audioContext();
+    if (!audio) return;
+    decode(audio);
+    if (!buffer || !starts.length) return;
+    lastAt = now;
+    try {
+      const at = audio.currentTime;
+      const source = audio.createBufferSource();
+      source.buffer = buffer;
+      source.playbackRate.value = 0.97 + Math.random() * 0.06;
+      const gain = audio.createGain();
+      gain.gain.setValueAtTime(volume, at);
+      gain.gain.setValueAtTime(volume, at + length - 0.025);
+      gain.gain.linearRampToValueAtTime(0, at + length);
+      source.connect(gain).connect(audio.destination);
+      source.start(at, starts[Math.floor(Math.random() * starts.length)], length);
+    } catch {
+      // Audio indisponible : silence.
+    }
+  }
+
+  return { preload, unlock, play };
+}
+
+// « Clic accusé réception notification » : à chaque carte qui passe sous le repère du carrousel.
+// Au plus vite, les cartes défilent à plusieurs dizaines par seconde : les tics sont espacés.
+const tickSound = createClipSound({
+  file: "wheel-tick.mp3",
+  hints: [0.42, 1.56, 2.79, 5.27],
+  length: 0.09,
+  volume: 0.3,
+  minGapMs: 28,
+});
+
+// « Clic sélection bouton radio » : au survol d'une carte du LoLdex. Le fichier enchaîne plusieurs
+// clics ; seul le premier (à 0,24 s, le suivant arrive 200 ms plus tard) est joué. Il est
+// enregistré bas, d'où le volume au-dessus de 1.
+const dexHoverSound = createClipSound({
+  file: "dex-hover.mp3",
+  hints: [0.24],
+  length: 0.08,
+  volume: 0.4,
+  minGapMs: 45,
+});
+
 // Carrousel de tirage, partagé par la roue et le tirage du champion remplaçant.
 // Au repos, `rest` est sous le repère ; pendant un lancer, la bande glisse jusqu'à `landing`.
 function WheelCarousel({
@@ -712,6 +845,39 @@ function WheelCarousel({
   const winnerIndex =
     winnerId && !spinning ? entries.findIndex((entry) => entry.id === winnerId) : -1;
 
+  // Pendant un lancer, on lit à chaque image la position réelle de la bande (l'animation est en
+  // CSS) pour savoir quelle carte est sous le repère, et on joue un tic quand elle change.
+  const trackRef = useRef<HTMLDivElement>(null);
+  const layoutRef = useRef(carousel);
+  layoutRef.current = carousel;
+  useEffect(() => {
+    if (!spinning) return;
+    let frame = 0;
+    let lastIndex = -1;
+    const loop = () => {
+      const track = trackRef.current;
+      const { tiles, length } = layoutRef.current;
+      if (track && tiles.length > 1) {
+        const shift = new DOMMatrixReadOnly(getComputedStyle(track).transform).m41;
+        const within = (((-shift) % length) + length) % length;
+        // Carte sous le repère (l'espace entre deux cartes compte pour la précédente).
+        let index = tiles.length - 1;
+        for (let position = 0; position < tiles.length - 1; position++) {
+          if (within < tiles[position + 1].start) {
+            index = position;
+            break;
+          }
+        }
+        // L'espacement minimum entre deux tics est géré par tickSound.
+        if (lastIndex !== -1 && index !== lastIndex) tickSound.play();
+        lastIndex = index;
+      }
+      frame = requestAnimationFrame(loop);
+    };
+    frame = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(frame);
+  }, [spinning]);
+
   return (
     <div className={`wheel-carousel${spinning ? " spinning" : ""}`} role="img" aria-label={label}>
       <div className="wheel-marker" aria-hidden="true" />
@@ -719,6 +885,7 @@ function WheelCarousel({
         <p className="wheel-carousel-empty">{emptyLabel}</p>
       ) : (
         <div
+          ref={trackRef}
           className="wheel-track"
           style={{
             transform: `translateX(${-offset}px)`,
@@ -1063,6 +1230,10 @@ function ChampionWheel({
   }, [entries]);
 
   useEffect(() => {
+    void tickSound.preload();
+  }, []);
+
+  useEffect(() => {
     cloudStorage.setItem(WHEEL_MANUAL_KEY, manual ? "1" : "0");
   }, [manual]);
 
@@ -1217,6 +1388,7 @@ function ChampionWheel({
       saveWheelSpins(used);
       setSpins(used);
     }
+    tickSound.unlock();
     const index = pickWeighted(entries);
     const { weight, ...picked } = entries[index];
     pendingWinner.current = { ...picked, chance: (weight / totalWeight) * 100 };
@@ -1257,6 +1429,7 @@ function ChampionWheel({
       weight: 1,
       champion: item,
     }));
+    tickSound.unlock();
     subPending.current = true;
     setCarouselMode("substitute");
     // Le bouton est sous le carrousel : on le ramène à l'écran pour voir le tirage.
@@ -4555,7 +4728,8 @@ function DashboardPage({
                 <li
                   key={`${player.region}-${player.gameName}-${player.tagLine}`}
                   className={index === myRankedIndex ? "me" : ""}
-                  tabIndex={0}
+                  // L'équipe au survol ne sert qu'au classement par score.
+                  tabIndex={rankingMode === "score" ? 0 : undefined}
                 >
                   <b>{index + 1}</b>
                   <span>
@@ -4574,25 +4748,27 @@ function DashboardPage({
                       </>
                     )}
                   </strong>
-                  {/* Équipe actuelle du joueur, au survol (ou au focus clavier). */}
-                  <div className="dashboard-ranking-team" role="tooltip">
-                    {player.team && player.team.length > 0 ? (
-                      <ul aria-label={`Équipe de ${player.gameName}`}>
-                        {player.team.map((member) => {
-                          const name = championName(member.id);
-                          return (
-                            <li key={member.id} title={`${name} · niveau ${member.level}`}>
-                              <img src={imageUrl(member.id)} alt={name} loading="lazy" />
-                              <b>{member.level}</b>
-                              {member.quantity > 1 && <em>×{member.quantity}</em>}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : (
-                      <p>Équipe inconnue</p>
-                    )}
-                  </div>
+                  {/* Équipe actuelle du joueur, au survol (ou au focus clavier) : classement par score seulement. */}
+                  {rankingMode === "score" && (
+                    <div className="dashboard-ranking-team" role="tooltip">
+                      {player.team && player.team.length > 0 ? (
+                        <ul aria-label={`Équipe de ${player.gameName}`}>
+                          {player.team.map((member) => {
+                            const name = championName(member.id);
+                            return (
+                              <li key={member.id} title={`${name} · niveau ${member.level}`}>
+                                <img src={imageUrl(member.id)} alt={name} loading="lazy" />
+                                <b>{member.level}</b>
+                                {member.quantity > 1 && <em>×{member.quantity}</em>}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <p>Équipe inconnue</p>
+                      )}
+                    </div>
+                  )}
                 </li>
               ))}
             </ol>
@@ -5428,6 +5604,10 @@ function tiltCard(event: React.PointerEvent<HTMLElement>) {
   card.style.setProperty("--shine-x", `${(x * 100).toFixed(1)}%`);
   card.style.setProperty("--shine-y", `${(y * 100).toFixed(1)}%`);
 }
+// Entrée sur une carte à la souris : petit clic (pas au doigt, où le survol n'existe pas).
+function hoverCardSound(event: React.PointerEvent<HTMLElement>) {
+  if (event.pointerType === "mouse") dexHoverSound.play();
+}
 function resetTilt(event: React.PointerEvent<HTMLElement>) {
   const card = event.currentTarget;
   for (const name of ["--tilt-x", "--tilt-y", "--shine-x", "--shine-y"]) {
@@ -5453,6 +5633,10 @@ function LolDexPage({
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "caught" | "missing">("all");
+  useEffect(() => {
+    // Prépare le son dès l'ouverture (on arrive ici par un clic, l'audio est donc autorisé).
+    dexHoverSound.unlock();
+  }, []);
   // Rythme de l'éclat tiré une fois par champion : il ne change pas pendant la recherche.
   const shineTimings = useMemo(
     () => new Map(catalog.map((champion) => [champion.id, shineTiming()])),
@@ -5537,6 +5721,7 @@ function LolDexPage({
                     ? `${champion.name} · capturé ${count > 1 ? `${count} fois, la première le` : "le"} ${formatDexDate(entry.firstAt)}`
                     : `${champion.name} · jamais capturé`
                 }
+                onPointerEnter={hoverCardSound}
                 onPointerMove={tiltCard}
                 onPointerLeave={resetTilt}
               >
