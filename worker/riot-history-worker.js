@@ -14,6 +14,8 @@
 // Classement des joueurs (facultatif) :
 //   Liaison KV requise  : SCORES      (Workers & Pages > ton Worker > Liaisons > KV namespace)
 //   Secret facultatif   : SCORE_KEY   (si défini, le site doit envoyer le même en-tête x-score-key)
+//   Variables           : SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY (joueurs liés au compte Discord,
+//                         voir la partie Classement plus bas)
 //   GET  /leaderboard   -> liste des joueurs triés par meilleur score (le site retrie par LoLdex)
 //   POST /score         -> enregistre le score et l'équipe actuelle d'un joueur (JSON)
 
@@ -105,7 +107,7 @@ function corsFor(request, env) {
   const origin = request.headers.get("Origin");
   const headers = {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "content-type, x-score-key",
+    "Access-Control-Allow-Headers": "content-type, x-score-key, x-user-token",
     Vary: "Origin",
   };
   if (!allowed.length) return { headers: { ...headers, "Access-Control-Allow-Origin": "*" }, forbidden: false };
@@ -308,9 +310,20 @@ function summarize(match, puuid, timeline) {
 }
 
 // ---------- Classement ----------
+//
+// Chaque joueur est rangé sous son compte Discord (connexion Supabase), pas sous son Riot ID : il
+// peut changer de compte Riot (smurf, compte principal banni) sans perdre sa place. Le site envoie
+// le jeton de session Supabase (en-tête x-user-token), que le Worker fait vérifier par Supabase.
+//   Variables requises : SUPABASE_URL et SUPABASE_PUBLISHABLE_KEY (les mêmes que celles du site,
+//   publiques). Sans elles, l'ancien classement par Riot ID reste en place.
+//
+// Clés KV : user:<id Supabase> (joueur lié à Discord) ; player:<serveur>:<pseudo#tag> (ancien
+// format, repris dans le joueur Discord la première fois qu'il envoie ce Riot ID).
 
 const MAX_SCORE_VALUE = 1_000_000;
 const LEADERBOARD_MAX_PLAYERS = 100;
+// Comptes Riot gardés par joueur (le plus récent d'abord).
+const MAX_RIOT_ACCOUNTS = 5;
 const scoreNumber = (value) =>
   Math.min(Math.max(Math.floor(Number(value)) || 0, 0), MAX_SCORE_VALUE);
 
@@ -328,21 +341,99 @@ function cleanTeam(value) {
     }));
 }
 
+const legacyKey = (region, gameName, tagLine) =>
+  `player:${region}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
+const sameRiotId = (first, second) =>
+  first.region === second.region &&
+  first.gameName.toLowerCase() === second.gameName.toLowerCase() &&
+  first.tagLine.toLowerCase() === second.tagLine.toLowerCase();
+
+// Identifiant public d'un joueur : empreinte de son id Supabase (le site calcule la même pour se
+// reconnaître dans le classement, sans que l'id lui-même soit publié).
+async function publicPlayerId(userId) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`nuzlol-player:${userId}`),
+  );
+  return [...new Uint8Array(digest)]
+    .slice(0, 12)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// Jeton Supabase -> utilisateur (id et pseudo Discord). Gardé quelques minutes en mémoire.
+const userCache = new Map();
+const USER_CACHE_TTL_MS = 5 * 60 * 1000;
+async function supabaseUser(token, env) {
+  const cached = userCache.get(token);
+  if (cached && cached.expires > Date.now()) return cached.user;
+  const response = await fetch(`${env.SUPABASE_URL.replace(/\/+$/, "")}/auth/v1/user`, {
+    headers: { apikey: env.SUPABASE_PUBLISHABLE_KEY, Authorization: `Bearer ${token}` },
+  });
+  if (response.status === 401 || response.status === 403) return null;
+  if (!response.ok) throw new Error(`Supabase auth ${response.status}`);
+  const data = await response.json();
+  if (!data?.id) return null;
+  const meta = data.user_metadata ?? {};
+  const user = {
+    id: String(data.id),
+    name: String(meta.custom_claims?.global_name ?? meta.full_name ?? meta.name ?? "Joueur").slice(0, 40),
+    avatarUrl: typeof meta.avatar_url === "string" && meta.avatar_url.startsWith("https://")
+      ? meta.avatar_url.slice(0, 300)
+      : null,
+  };
+  if (userCache.size >= 500) userCache.delete(userCache.keys().next().value);
+  userCache.set(token, { expires: Date.now() + USER_CACHE_TTL_MS, user });
+  return user;
+}
+
+// Vérifie qu'un Riot ID existe (évite les noms inventés) et renvoie son écriture exacte.
+async function verifyRiotId(routing, gameName, tagLine, env) {
+  if (!env.RIOT_API_KEY) return { error: "server_not_configured", status: 500 };
+  try {
+    const accountHost = routing === "sea" ? "asia" : routing;
+    const account = await riot(
+      `https://${accountHost}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`,
+      env.RIOT_API_KEY,
+    );
+    return { gameName: account.gameName ?? gameName, tagLine: account.tagLine ?? tagLine };
+  } catch (error) {
+    if (error instanceof RiotError && error.status === 404) return { error: "not_found", status: 404 };
+    if (error instanceof RiotError && error.status === 429) {
+      return { error: "rate_limited", status: 429, retryAfter: error.retryAfter ?? 10 };
+    }
+    console.error(error);
+    return { error: "upstream_error", status: 502 };
+  }
+}
+
 async function handleLeaderboard(request, env, json) {
   if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
   if (!env.SCORES) return json({ error: "scoreboard_not_configured" }, 501);
 
-  const listed = await env.SCORES.list({ prefix: "player:", limit: LEADERBOARD_MAX_PLAYERS });
-  const players = (
-    await Promise.all(listed.keys.map((key) => env.SCORES.get(key.name, "json")))
-  ).filter(Boolean);
+  const [users, legacy] = await Promise.all(
+    ["user:", "player:"].map((prefix) =>
+      env.SCORES.list({ prefix, limit: LEADERBOARD_MAX_PLAYERS }),
+    ),
+  );
+  const records = await Promise.all(
+    [...users.keys, ...legacy.keys].map(async (key) => {
+      const record = await env.SCORES.get(key.name, "json");
+      if (!record) return null;
+      // Les autres comptes Riot du joueur (smurfs) restent privés : seul le dernier joué est
+      // publié. Ancien format : identifié par sa clé (pas de compte Discord).
+      const { accounts: _accounts, ...shown } = record;
+      return { ...shown, id: record.id ?? key.name };
+    }),
+  );
+  const players = records.filter(Boolean);
   players.sort(
     (first, second) =>
       second.bestScore - first.bestScore ||
       second.runsDone - first.runsDone ||
       second.games - first.games,
   );
-  return json({ players });
+  return json({ players: players.slice(0, LEADERBOARD_MAX_PLAYERS) });
 }
 
 async function handleScore(request, env, json) {
@@ -368,51 +459,86 @@ async function handleScore(request, env, json) {
   if (!routing || riotId.length > 40 || hash < 1 || hash === riotId.length - 1) {
     return json({ error: "bad_request" }, 400);
   }
-  const gameName = riotId.slice(0, hash).trim();
-  const tagLine = riotId.slice(hash + 1).trim();
-  const kvKey = `player:${region}:${gameName.toLowerCase()}#${tagLine.toLowerCase()}`;
+  const wanted = { region, gameName: riotId.slice(0, hash).trim(), tagLine: riotId.slice(hash + 1).trim() };
 
-  const existing = await env.SCORES.get(kvKey, "json");
-  let displayName = existing?.gameName ?? gameName;
-  let displayTag = existing?.tagLine ?? tagLine;
-
-  // Premier envoi : on vérifie que ce compte Riot existe, pour éviter les noms inventés.
-  if (!existing) {
-    if (!env.RIOT_API_KEY) return json({ error: "server_not_configured" }, 500);
+  // Joueur Discord si le Worker sait vérifier les sessions Supabase ; sinon, ancien classement
+  // par Riot ID.
+  const linked = Boolean(env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY);
+  let user = null;
+  if (linked) {
+    const token = request.headers.get("x-user-token") ?? "";
+    if (!token) return json({ error: "unauthorized" }, 401);
     try {
-      const accountHost = routing === "sea" ? "asia" : routing;
-      const account = await riot(
-        `https://${accountHost}.api.riotgames.com/riot/account/v1/accounts/by-riot-id/${encodeURIComponent(gameName)}/${encodeURIComponent(tagLine)}`,
-        env.RIOT_API_KEY,
-      );
-      displayName = account.gameName ?? gameName;
-      displayTag = account.tagLine ?? tagLine;
+      user = await supabaseUser(token, env);
     } catch (error) {
-      if (error instanceof RiotError && error.status === 404) {
-        return json({ error: "not_found" }, 404);
-      }
-      if (error instanceof RiotError && error.status === 429) {
-        return json({ error: "rate_limited", retryAfter: error.retryAfter ?? 10 }, 429);
-      }
       console.error(error);
       return json({ error: "upstream_error" }, 502);
     }
+    if (!user) return json({ error: "unauthorized" }, 401);
+  }
+  const kvKey = user ? `user:${user.id}` : legacyKey(region, wanted.gameName, wanted.tagLine);
+  const existing = await env.SCORES.get(kvKey, "json");
+
+  // Comptes Riot déjà connus de ce joueur (un ancien enregistrement n'en a qu'un).
+  const knownAccounts =
+    existing?.accounts ??
+    (existing?.gameName
+      ? [{ region: existing.region, gameName: existing.gameName, tagLine: existing.tagLine }]
+      : []);
+  let current = knownAccounts.find((account) => sameRiotId(account, wanted));
+
+  // Nouveau Riot ID pour ce joueur : on vérifie qu'il existe.
+  if (!current) {
+    const verified = await verifyRiotId(routing, wanted.gameName, wanted.tagLine, env);
+    if (verified.error) {
+      return json(
+        { error: verified.error, ...(verified.retryAfter ? { retryAfter: verified.retryAfter } : {}) },
+        verified.status,
+      );
+    }
+    current = { region, gameName: verified.gameName, tagLine: verified.tagLine };
   }
 
+  // Ancien enregistrement de ce Riot ID (classement d'avant Discord) : ses records sont repris une
+  // fois dans le joueur Discord, puis il disparaît du classement.
+  let merged = existing;
+  let legacyToDelete = null;
+  if (user) {
+    const oldKey = legacyKey(region, current.gameName, current.tagLine);
+    const old = await env.SCORES.get(oldKey, "json");
+    if (old) {
+      legacyToDelete = oldKey;
+      merged = {
+        ...(existing ?? {}),
+        ...["bestScore", "runsDone", "games", "topLevel", "dex"].reduce(
+          (fields, field) => ({ ...fields, [field]: Math.max(existing?.[field] ?? 0, old[field] ?? 0) }),
+          {},
+        ),
+      };
+    }
+  }
+
+  const accounts = [current, ...knownAccounts.filter((account) => !sameRiotId(account, current))].slice(
+    0,
+    MAX_RIOT_ACCOUNTS,
+  );
   const currentScore = scoreNumber(body.currentScore);
   const record = {
-    gameName: displayName,
-    tagLine: displayTag,
+    ...(user ? { id: await publicPlayerId(user.id), name: user.name, avatarUrl: user.avatarUrl } : {}),
+    // Compte Riot utilisé en dernier, puis les précédents.
+    gameName: current.gameName,
+    tagLine: current.tagLine,
     region,
+    accounts,
     currentScore,
     // Le meilleur score et les totaux ne redescendent jamais (ex. navigateur vidé).
-    bestScore: Math.max(existing?.bestScore ?? 0, scoreNumber(body.bestScore), currentScore),
-    runsDone: Math.max(existing?.runsDone ?? 0, scoreNumber(body.runsDone)),
-    games: Math.max(existing?.games ?? 0, scoreNumber(body.games)),
-    topLevel: Math.max(existing?.topLevel ?? 0, scoreNumber(body.topLevel)),
+    bestScore: Math.max(merged?.bestScore ?? 0, scoreNumber(body.bestScore), currentScore),
+    runsDone: Math.max(merged?.runsDone ?? 0, scoreNumber(body.runsDone)),
+    games: Math.max(merged?.games ?? 0, scoreNumber(body.games)),
+    topLevel: Math.max(merged?.topLevel ?? 0, scoreNumber(body.topLevel)),
     // LoLdex : nombre de champions différents capturés au moins une fois, toutes runs confondues.
     // Il ne redescend jamais ; un ancien site qui ne l'envoie pas garde la dernière valeur connue.
-    dex: Math.max(existing?.dex ?? 0, scoreNumber(body.dex)),
+    dex: Math.max(merged?.dex ?? 0, scoreNumber(body.dex)),
     // Champions aperçus en partie mais pas encore capturés. Peut baisser (un aperçu capturé passe
     // dans `dex`) ; un ancien site qui ne l'envoie pas garde la dernière valeur connue.
     seen: body.seen === undefined ? (existing?.seen ?? 0) : scoreNumber(body.seen),
@@ -422,14 +548,17 @@ async function handleScore(request, env, json) {
     updatedAt: Date.now(),
   };
 
-  // KV gratuit : 1 000 écritures par jour. On n'écrit que si un chiffre ou l'équipe a changé.
+  // KV gratuit : 1 000 écritures par jour. On n'écrit que si quelque chose a changé.
   const unchanged =
     existing &&
-    ["currentScore", "bestScore", "runsDone", "games", "topLevel", "dex", "seen"].every(
+    !legacyToDelete &&
+    ["currentScore", "bestScore", "runsDone", "games", "topLevel", "dex", "seen", "name", "avatarUrl"].every(
       (field) => existing[field] === record[field],
     ) &&
-    JSON.stringify(existing.team ?? []) === JSON.stringify(record.team);
+    JSON.stringify(existing.team ?? []) === JSON.stringify(record.team) &&
+    JSON.stringify(existing.accounts ?? []) === JSON.stringify(record.accounts);
   if (!unchanged) await env.SCORES.put(kvKey, JSON.stringify(record));
+  if (legacyToDelete) await env.SCORES.delete(legacyToDelete);
   return json({ ok: true });
 }
 

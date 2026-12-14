@@ -4,6 +4,7 @@ import { championColors } from "./championColors";
 import { cloudStorage, getSaveStatus, onSaveStatus, type SaveStatus } from "./storage";
 import { createPortal } from "react-dom";
 import DevTools from "./DevTools";
+import { supabase } from "./supabase";
 import { applyItem, itemDef, itemUsable, ITEMS, type ItemBag, type ItemDef } from "./items";
 import {
   ASSIST_PERCENT,
@@ -2342,6 +2343,12 @@ type ScorePayload = {
 type TeamMember = { id: string; level: number; quantity: number };
 
 type RankedPlayer = {
+  // Identifiant public (empreinte du compte Discord) ; clé KV pour l'ancien classement par Riot ID.
+  id?: string;
+  // Pseudo et avatar Discord : absents de l'ancien classement par Riot ID.
+  name?: string;
+  avatarUrl?: string | null;
+  // Compte Riot utilisé en dernier.
   gameName: string;
   tagLine: string;
   region: string;
@@ -2358,6 +2365,55 @@ type RankedPlayer = {
 
 const playerKey = (region: string, gameName: string, tagLine: string) =>
   `${region}:${gameName.trim().toLowerCase()}#${tagLine.trim().toLowerCase()}`;
+
+// Le joueur connecté, tel que le classement le connaît : par son compte Discord (empreinte de son
+// id, calculée comme dans le Worker), ou par son Riot ID dans l'ancien classement.
+type MyPlayer = { id: string | null; riotKey: string | null };
+
+async function publicPlayerId(userId: string) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`nuzlol-player:${userId}`),
+  );
+  return [...new Uint8Array(digest)]
+    .slice(0, 12)
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+const isMe = (player: RankedPlayer, me: MyPlayer) =>
+  Boolean(
+    (me.id && player.id === me.id) ||
+      (!player.name &&
+        me.riotKey &&
+        me.riotKey === playerKey(player.region, player.gameName, player.tagLine)),
+  );
+
+const rankedKey = (player: RankedPlayer) =>
+  player.id ?? playerKey(player.region, player.gameName, player.tagLine);
+
+// Nom affiché : pseudo Discord et, en dessous, le compte Riot joué en dernier.
+function PlayerName({ player }: { player: RankedPlayer }) {
+  if (!player.name) {
+    return (
+      <>
+        <strong>{player.gameName}</strong>
+        <small>#{player.tagLine}</small>
+      </>
+    );
+  }
+  return (
+    <>
+      <strong className="player-name">
+        {player.avatarUrl && <img src={player.avatarUrl} alt="" loading="lazy" />}
+        {player.name}
+      </strong>
+      <small title="Compte Riot joué en dernier">
+        {player.gameName}#{player.tagLine}
+      </small>
+    </>
+  );
+}
 
 // Deux classements : par meilleur score (ordre du Worker) ou par LoLdex (le plus de champions
 // capturés ; à égalité, le meilleur score départage).
@@ -2420,11 +2476,15 @@ async function postScore(payload: ScorePayload): Promise<"ok" | "off" | "error">
   // En dev, les données sont fictives : rien n'est envoyé au classement public.
   if (import.meta.env.DEV) return "off";
   try {
+    // Jeton de session Supabase : le Worker en tire le compte Discord sous lequel ranger le score.
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
     const response = await fetch(new URL("score", RIOT_PROXY_URL), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...(SCORE_KEY ? { "x-score-key": SCORE_KEY } : {}),
+        ...(token ? { "x-user-token": token } : {}),
       },
       body: JSON.stringify(payload),
     });
@@ -2435,7 +2495,7 @@ async function postScore(payload: ScorePayload): Promise<"ok" | "off" | "error">
   }
 }
 
-function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champion[] }) {
+function RankingPage({ me, catalog }: { me: MyPlayer | null; catalog: Champion[] }) {
   const championName = (id: string) => catalog.find((champion) => champion.id === id)?.name ?? id;
   const [players, setPlayers] = useState<RankedPlayer[] | null>(null);
   const [error, setError] = useState("");
@@ -2474,9 +2534,7 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
   }, []);
 
   const ranked = players ? rankPlayers(players, mode) : null;
-  const me = ranked?.findIndex(
-    (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
-  );
+  const myIndex = ranked?.findIndex((player) => me !== null && isMe(player, me));
 
   return (
     <section className="history-page ranking-page page-enter">
@@ -2505,7 +2563,7 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
       {players && loadedAt && !error && (
         <p className="history-meta">
           {players.length} joueur{players.length > 1 ? "s" : ""}
-          {me !== undefined && me >= 0 ? ` · tu es ${me + 1}${me === 0 ? "er" : "e"}` : ""} · mis à
+          {myIndex !== undefined && myIndex >= 0 ? ` · tu es ${myIndex + 1}${myIndex === 0 ? "er" : "e"}` : ""} · mis à
           jour {formatAgo(loadedAt)}
         </p>
       )}
@@ -2535,13 +2593,12 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
             <tbody>
               {ranked.map((player, index) => (
                 <tr
-                  key={playerKey(player.region, player.gameName, player.tagLine)}
-                  className={index === me ? "me" : undefined}
+                  key={rankedKey(player)}
+                  className={index === myIndex ? "me" : undefined}
                 >
                   <td className={`rank rank-${index + 1}`}>{index + 1}</td>
                   <td>
-                    <strong>{player.gameName}</strong>
-                    <small>#{player.tagLine}</small>
+                    <PlayerName player={player} />
                   </td>
                   <td className="score">{player.bestScore}</td>
                   <td className="dex">
@@ -2550,7 +2607,7 @@ function RankingPage({ myKey, catalog }: { myKey: string | null; catalog: Champi
                   <td>{player.currentScore}</td>
                   <td className="ranking-team">
                     {player.team && player.team.length > 0 ? (
-                      <ul aria-label={`Équipe de ${player.gameName}`}>
+                      <ul aria-label={`Équipe de ${player.name ?? player.gameName}`}>
                         {player.team.map((member) => {
                           const name = championName(member.id);
                           return (
@@ -4461,7 +4518,7 @@ function DashboardPage({
   log,
   inventory,
   catalog,
-  myKey,
+  me,
   historyVersion,
   onNavigate,
   reconstruct,
@@ -4472,7 +4529,7 @@ function DashboardPage({
   log: RunLog;
   inventory: InventoryChampion[];
   catalog: Champion[];
-  myKey: string | null;
+  me: MyPlayer | null;
   historyVersion: number;
   onNavigate: (
     page: "draw" | "history" | "ranking" | "runs" | "inventory" | "wheel" | "lodex",
@@ -4497,18 +4554,18 @@ function DashboardPage({
   const bestScore = Math.max(current.points ?? 0, ...history.map((record) => record.points ?? 0));
   const myIndex =
     players?.findIndex(
-      (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
+      (player) => me !== null && isMe(player, me),
     ) ?? -1;
   // Carte « Classement » : par score ou par LoLdex.
   const [rankingMode, setRankingMode] = useState<RankingMode>("score");
   const ranked = players ? rankPlayers(players, rankingMode) : null;
   const myRankedIndex =
     ranked?.findIndex(
-      (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
+      (player) => me !== null && isMe(player, me),
     ) ?? -1;
   const myDexIndex = players
     ? rankPlayers(players, "dex").findIndex(
-        (player) => myKey === playerKey(player.region, player.gameName, player.tagLine),
+        (player) => me !== null && isMe(player, me),
       )
     : -1;
   const findChampion = (id: string) =>
@@ -4740,14 +4797,14 @@ function DashboardPage({
                   : []),
               ].map(({ player, index }) => (
                 <li
-                  key={`${player.region}-${player.gameName}-${player.tagLine}`}
+                  key={rankedKey(player)}
                   className={index === myRankedIndex ? "me" : ""}
                   tabIndex={0}
                 >
                   <b>{index + 1}</b>
                   <span>
-                    {player.gameName}
-                    <small>#{player.tagLine}</small>
+                    {player.name ?? player.gameName}
+                    <small>{player.name ? `${player.gameName}#${player.tagLine}` : `#${player.tagLine}`}</small>
                   </span>
                   <strong>
                     {rankingMode === "score" ? (
@@ -4774,7 +4831,7 @@ function DashboardPage({
                   ) : (
                     <div className="dashboard-ranking-team" role="tooltip">
                       {player.team && player.team.length > 0 ? (
-                        <ul aria-label={`Équipe de ${player.gameName}`}>
+                        <ul aria-label={`Équipe de ${player.name ?? player.gameName}`}>
                           {player.team.map((member) => {
                             const name = championName(member.id);
                             return (
@@ -6039,6 +6096,19 @@ export default function App({ account }: { account: Account }) {
     },
   );
   const scoreboardOff = useRef(false);
+  // Identifiant public du joueur dans le classement (empreinte de son compte Discord).
+  const [myPublicId, setMyPublicId] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    publicPlayerId(account.userId)
+      .then((id) => !cancelled && setMyPublicId(id))
+      .catch(() => {
+        // crypto.subtle indisponible (page hors HTTPS) : on se reconnaît par le Riot ID.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [account.userId]);
   const lastScoreSent = useRef("");
   const [riotId, setRiotId] = useState(() => loadStoredHistory().riotId);
   const region = REGION;
@@ -6738,12 +6808,20 @@ export default function App({ account }: { account: Account }) {
     setPage(target);
     setAccountMenuOpen(false);
   }
-  const myPlayerKey = syncedAccount
-    ? (() => {
-        const [name, tag = ""] = syncedAccount.riotId.split("#");
-        return playerKey(syncedAccount.region, name, tag);
-      })()
-    : null;
+  // Le joueur dans le classement : par son compte Discord, ou par son Riot ID tant que le Worker
+  // tient encore l'ancien classement.
+  const myPlayer: MyPlayer | null =
+    myPublicId || syncedAccount
+      ? {
+          id: myPublicId,
+          riotKey: syncedAccount
+            ? (() => {
+                const [name, tag = ""] = syncedAccount.riotId.split("#");
+                return playerKey(syncedAccount.region, name, tag);
+              })()
+            : null,
+        }
+      : null;
 
   // Le champion le plus joué de l'équipe (aucun s'il y a égalité en tête).
   const mostGames = Math.max(0, ...inventory.map((item) => item.games));
@@ -7168,7 +7246,7 @@ export default function App({ account }: { account: Account }) {
         <RankingPage
           key={syncedAccount ? syncedAccount.riotId : "none"}
           catalog={championCatalog}
-          myKey={myPlayerKey}
+          me={myPlayer}
         />
       ) : page === "dashboard" ? (
         <DashboardPage
@@ -7176,7 +7254,7 @@ export default function App({ account }: { account: Account }) {
           log={runLog}
           inventory={inventory}
           catalog={championCatalog}
-          myKey={myPlayerKey}
+          me={myPlayer}
           historyVersion={historyVersion}
           onNavigate={setPage}
           reconstruct={reconstruct}

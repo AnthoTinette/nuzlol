@@ -9,6 +9,12 @@
   "compatibility_date": "2026-12-01",
   // Garde les variables définies dans le tableau de bord (ex. ALLOWED_ORIGIN).
   "keep_vars": true,
+  // Projet Supabase du site (valeurs publiques, les mêmes que VITE_SUPABASE_* du .env) : le Worker
+  // vérifie les sessions pour ranger le classement par compte Discord.
+  "vars": {
+    "SUPABASE_URL": "https://thtcymjmyhpxxnyzweak.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_Id423KOBxUayUeRYIp35bw_tIpTMi3h"
+  },
   "kv_namespaces": [
     {
       "binding": "SCORES",

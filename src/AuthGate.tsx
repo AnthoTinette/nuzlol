@@ -5,11 +5,17 @@ import { loadGameItems } from "./items";
 import { loadGameSettings } from "./settings";
 import { clearUserData, loadUserData } from "./storage";
 
-export type Account = { name: string; avatarUrl: string | null; signOut: () => Promise<void> };
+export type Account = {
+  userId: string; // compte Supabase (connexion Discord) : c'est lui qui porte la progression
+  name: string;
+  avatarUrl: string | null;
+  signOut: () => Promise<void>;
+};
 
 function accountFrom(session: Session): Omit<Account, "signOut"> {
   const meta = session.user.user_metadata ?? {};
   return {
+    userId: session.user.id,
     name: meta.custom_claims?.global_name ?? meta.full_name ?? meta.name ?? "Joueur",
     avatarUrl: meta.avatar_url ?? null,
   };

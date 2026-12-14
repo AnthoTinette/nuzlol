@@ -3676,6 +3676,29 @@ body.wheel-result-open #root {
   font-size: 11px;
 }
 
+/* Joueur lié à Discord : avatar et pseudo, le compte Riot en dessous. */
+.ranking-table .player-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ranking-table .player-name img {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.ranking-table .player-name + small {
+  display: block;
+  margin: 2px 0 0;
+}
+
+.ranking-table .player-name:has(img) + small {
+  margin-left: 29px;
+}
+
 .ranking-table .rank {
   width: 56px;
   font-family: "Manrope", sans-serif;
