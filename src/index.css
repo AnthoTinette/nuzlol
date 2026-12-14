@@ -1874,6 +1874,95 @@ main {
   100% { transform: scale(1); }
 }
 
+/* Avant le lancer : toutes les entrées côte à côte sur toute la largeur, chacune proportionnelle à
+   son pourcentage. La bande reste en place dessous (cachée), prête à partir. */
+.wheel-carousel.overview::before,
+.wheel-carousel.overview::after,
+.wheel-carousel.overview .wheel-marker,
+.wheel-carousel.overview .wheel-track {
+  visibility: hidden;
+}
+
+.wheel-overview {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  right: 18px;
+  height: var(--carousel-height);
+  display: flex;
+}
+
+.wheel-overview .wheel-tile {
+  position: relative;
+  flex: 0 1 0;
+  min-width: 0;
+}
+
+.wheel-overview .wheel-tile.text {
+  padding-inline: 0;
+}
+
+/* Séparation fine entre deux parts, sans changer leur largeur. */
+.wheel-overview .wheel-tile + .wheel-tile::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: -5px;
+  left: 0;
+  z-index: 1;
+  width: 2px;
+  background: var(--paper-deep);
+}
+
+/* Part trop étroite : le nom et le pourcentage restent dans l'infobulle. */
+.wheel-overview .wheel-tile {
+  container-type: inline-size;
+}
+
+@container (max-width: 64px) {
+  .wheel-overview .wheel-tile > .wheel-tile-foot,
+  .wheel-overview .wheel-tile > .wheel-tile-text {
+    display: none;
+  }
+}
+
+/* Survol d'un champion : portrait agrandi par-dessus ses voisins, centré sur sa part (position et
+   largeur calculées dans WheelCarousel, sans jamais dépasser les bords de la roue). */
+.wheel-overview .wheel-tile.wheel-tile-zoom {
+  position: absolute;
+  top: -12px;
+  bottom: -17px;
+  height: auto;
+  z-index: 3;
+  border-radius: 4px;
+  box-shadow:
+    0 0 0 3px var(--paper),
+    0 16px 32px rgb(var(--shadow-rgb) / 0.45);
+  opacity: 0;
+  transform: scale(0.92);
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease;
+  pointer-events: none;
+}
+
+.wheel-overview .wheel-tile.wheel-tile-zoom.visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+/* Pas de trait de séparation sur le portrait agrandi. */
+.wheel-overview .wheel-tile.wheel-tile-zoom::before {
+  content: none;
+}
+
+/* Carrousel à l'arrêt : le portrait survolé grossit légèrement. */
+.wheel-carousel:not(.spinning):not(.overview) .wheel-tile:not(.text):hover {
+  z-index: 2;
+  transform: scale(1.06);
+  box-shadow: 0 12px 26px rgb(var(--shadow-rgb) / 0.4);
+}
+
 @media (max-width: 600px) {
   .wheel-carousel {
     --carousel-height: 200px;

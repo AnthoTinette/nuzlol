@@ -677,6 +677,9 @@ const CAROUSEL_TRAVEL_PX = 7300;
 
 type CarouselRest = { index: number; fraction: number };
 
+// Largeur minimale du portrait agrandi au survol d'une part de la roue (aperçu avant le lancer).
+const WHEEL_ZOOM_WIDTH = 190;
+
 function carouselLayout(entries: WheelEntry[]) {
   const average = entries.length
     ? entries.reduce((sum, entry) => sum + entry.weight, 0) / entries.length
@@ -841,11 +844,15 @@ function WheelCarousel({
   landing,
   winnerId,
   showPercent = true,
+  overview = false,
   label,
   emptyLabel,
 }: {
   entries: WheelEntry[];
   spinning: boolean;
+  // Avant le lancer : toutes les entrées côte à côte sur toute la largeur, chacune selon sa part.
+  // La bande reste montée (cachée) pour que le lancer parte bien de sa position de repos.
+  overview?: boolean;
   rest: CarouselRest;
   landing: CarouselRest;
   // Carte mise en avant à l'arrêt (celle sous le repère).
@@ -902,9 +909,90 @@ function WheelCarousel({
     return () => cancelAnimationFrame(frame);
   }, [spinning]);
 
+  // Contenu d'une carte : portrait, fond de 🖕 ou texte, puis nom et pourcentage en bas.
+  const tileBody = (entry: WheelEntry, percent: string) => {
+    const miss = isMissEntry(entry);
+    return (
+      <>
+        {entry.champion ? (
+          <img src={loadingUrl(entry.champion.id)} alt="" draggable={false} />
+        ) : miss ? (
+          <span className="wheel-tile-miss-bg" aria-hidden="true">
+            {/* Lignes en quinconce : une ligne sur deux est décalée d'un demi-motif. */}
+            {Array.from({ length: 28 }, (_, row) => (
+              <span key={row}>{MISS_EMOJI.repeat(24)}</span>
+            ))}
+          </span>
+        ) : (
+          <span className="wheel-tile-text">{wheelLabel(entry)}</span>
+        )}
+        <span className="wheel-tile-foot">
+          {/* Comme un champion, la non-capture a son nom en bas (sans 🖕, le fond suffit). */}
+          {entry.champion && <strong>{entry.champion.name}</strong>}
+          {miss && <strong>{entry.name}</strong>}
+          {showPercent && <em>{percent}</em>}
+        </span>
+      </>
+    );
+  };
+  const showOverview = overview && !spinning && entries.length > 0;
+  // Part survolée dans l'aperçu : son portrait s'affiche en grand.
+  const [zoomed, setZoomed] = useState<number | null>(null);
+
   return (
-    <div className={`wheel-carousel${spinning ? " spinning" : ""}`} role="img" aria-label={label}>
+    <div
+      className={`wheel-carousel${spinning ? " spinning" : ""}${showOverview ? " overview" : ""}`}
+      role="img"
+      aria-label={label}
+    >
       <div className="wheel-marker" aria-hidden="true" />
+      {showOverview && (
+        <div className="wheel-overview">
+          {entries.map((entry, index) => {
+            const share = percentOf(entry.weight);
+            const percent = formatPercent(share);
+            return (
+              <div
+                key={entry.id}
+                className={`wheel-tile${entry.champion ? "" : " text"}${isMissEntry(entry) ? " miss" : ""}`}
+                style={{
+                  flexGrow: share,
+                  ["--tile-color" as string]: wheelColor(entries, index),
+                }}
+                title={showPercent ? `${wheelLabel(entry)} — ${percent}` : wheelLabel(entry)}
+                onPointerEnter={() => setZoomed(index)}
+                onPointerLeave={() => setZoomed((current) => (current === index ? null : current))}
+              >
+                {tileBody(entry, percent)}
+              </div>
+            );
+          })}
+          {/* Portrait agrandi au survol, lisible même pour une part très étroite : centré sur sa
+              part, mais jamais au-delà des bords de la roue. */}
+          {entries.map((entry, index) => {
+            if (!entry.champion) return null;
+            const share = percentOf(entry.weight);
+            const before = entries
+              .slice(0, index)
+              .reduce((sum, other) => sum + percentOf(other.weight), 0);
+            const width = `max(${share}%, ${WHEEL_ZOOM_WIDTH}px)`;
+            return (
+              <span
+                key={entry.id}
+                className={`wheel-tile wheel-tile-zoom${zoomed === index ? " visible" : ""}`}
+                aria-hidden="true"
+                style={{
+                  width,
+                  left: `clamp(0px, calc(${before + share / 2}% - ${width} / 2), calc(100% - ${width}))`,
+                  ["--tile-color" as string]: wheelColor(entries, index),
+                }}
+              >
+                {tileBody(entry, formatPercent(share))}
+              </span>
+            );
+          })}
+        </div>
+      )}
       {entries.length === 0 ? (
         <p className="wheel-carousel-empty">{emptyLabel}</p>
       ) : (
@@ -932,24 +1020,7 @@ function WheelCarousel({
                   }}
                   title={showPercent ? `${wheelLabel(entry)} — ${percent}` : wheelLabel(entry)}
                 >
-                  {entry.champion ? (
-                    <img src={loadingUrl(entry.champion.id)} alt="" draggable={false} />
-                  ) : miss ? (
-                    <span className="wheel-tile-miss-bg" aria-hidden="true">
-                      {/* Lignes en quinconce : une ligne sur deux est décalée d'un demi-motif. */}
-                      {Array.from({ length: 28 }, (_, row) => (
-                        <span key={row}>{MISS_EMOJI.repeat(24)}</span>
-                      ))}
-                    </span>
-                  ) : (
-                    <span className="wheel-tile-text">{wheelLabel(entry)}</span>
-                  )}
-                  <span className="wheel-tile-foot">
-                    {/* Comme un champion, la non-capture a son nom en bas (sans 🖕, le fond suffit). */}
-                    {entry.champion && <strong>{entry.champion.name}</strong>}
-                    {miss && <strong>{entry.name}</strong>}
-                    {showPercent && <em>{percent}</em>}
-                  </span>
+                  {tileBody(entry, percent)}
                 </div>
               );
             }),
@@ -1729,6 +1800,7 @@ function ChampionWheel({
                 rest={rest}
                 landing={landing}
                 winnerId={winner?.id}
+                overview={!winner}
                 label="Carrousel de tirage au sort"
                 emptyLabel="Ajoute des entrées"
               />
@@ -2643,6 +2715,17 @@ function RankingPage({ me, catalog }: { me: MyPlayer | null; catalog: Champion[]
   );
 }
 
+// Parties enregistrées, seulement si elles sont bien celles de ce Riot ID. On se fie au compte
+// renvoyé par Riot (result.gameName / tagLine), pas au champ riotId : celui-ci suit la saisie dès
+// qu'elle change, alors que les parties et le PUUID sont encore ceux de l'ancien compte (passage
+// sur un smurf).
+function storedResultFor(stored: StoredHistory | null, riotId: string, region: string) {
+  const result = stored?.result;
+  if (!result || stored.region !== region) return null;
+  const key = (value: string) => value.replace(/\s+/g, "").toLowerCase();
+  return key(`${result.gameName}#${result.tagLine}`) === key(riotId) ? result : null;
+}
+
 // Synchro incrémentale : si l'historique enregistré est celui du même compte, on ne demande que
 // les parties jouées depuis, puis on les ajoute aux anciennes. Ça économise le quota Riot.
 async function fetchHistory(
@@ -2653,11 +2736,7 @@ async function fetchHistory(
 ): Promise<HistoryResult> {
   if (!RIOT_PROXY_URL) throw new HistoryError("not_configured");
 
-  const sameAccount =
-    stored?.result &&
-    stored.riotId.trim().toLowerCase() === riotId.trim().toLowerCase() &&
-    stored.region === region;
-  const previous = sameAccount ? stored.result : null;
+  const previous = storedResultFor(stored, riotId, region);
   const incremental = Boolean(previous?.newestAt);
   const query = new URLSearchParams({ riotId, region, count: "20" });
   if (previous?.newestAt) query.set("since", String(previous.newestAt));
@@ -6585,7 +6664,7 @@ export default function App({ account }: { account: Account }) {
         account,
         region,
         startedAt,
-        loadStoredHistory().result?.puuid,
+        storedResultFor(loadStoredHistory(), account, region)?.puuid,
         controller.signal,
         (found) => setReconstruct({ status: "running", found }),
       );
