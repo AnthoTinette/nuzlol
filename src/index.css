@@ -4650,6 +4650,14 @@ body.wheel-result-open #root {
   white-space: nowrap;
 }
 
+/* Mode LoLdex : la bulle affiche l'avancement en texte, plus lisible que le gris des notes. */
+.dashboard-ranking-team.dex p {
+  padding: 0 4px;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
 .dashboard-ranking > li.me {
   border-color: #547e73;
   background: rgba(84, 126, 115, 0.1);
@@ -5098,8 +5106,14 @@ body.wheel-result-open #root {
     box-shadow 180ms ease;
 }
 
+/* Aperçue en partie ou capturée : la carte prend la couleur du champion. Seule la capture ajoute
+   le contour argenté (plus bas). */
 .lodex-grid > li.caught .lodex-card {
   --frame: #e4e8ed;
+}
+
+.lodex-grid > li.seen .lodex-card,
+.lodex-grid > li.caught .lodex-card {
   background:
     linear-gradient(160deg, rgba(255, 255, 255, 0.14), transparent 45%),
     linear-gradient(

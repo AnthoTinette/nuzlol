@@ -413,6 +413,9 @@ async function handleScore(request, env, json) {
     // LoLdex : nombre de champions différents capturés au moins une fois, toutes runs confondues.
     // Il ne redescend jamais ; un ancien site qui ne l'envoie pas garde la dernière valeur connue.
     dex: Math.max(existing?.dex ?? 0, scoreNumber(body.dex)),
+    // Champions aperçus en partie mais pas encore capturés. Peut baisser (un aperçu capturé passe
+    // dans `dex`) ; un ancien site qui ne l'envoie pas garde la dernière valeur connue.
+    seen: body.seen === undefined ? (existing?.seen ?? 0) : scoreNumber(body.seen),
     // L'équipe reflète l'état actuel : elle peut rétrécir (champion perdu, nouvelle run).
     // Un ancien site qui n'envoie pas d'équipe garde la dernière connue.
     team: Array.isArray(body.team) ? cleanTeam(body.team) : (existing?.team ?? []),
@@ -422,7 +425,7 @@ async function handleScore(request, env, json) {
   // KV gratuit : 1 000 écritures par jour. On n'écrit que si un chiffre ou l'équipe a changé.
   const unchanged =
     existing &&
-    ["currentScore", "bestScore", "runsDone", "games", "topLevel", "dex"].every(
+    ["currentScore", "bestScore", "runsDone", "games", "topLevel", "dex", "seen"].every(
       (field) => existing[field] === record[field],
     ) &&
     JSON.stringify(existing.team ?? []) === JSON.stringify(record.team);

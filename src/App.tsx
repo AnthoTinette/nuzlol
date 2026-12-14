@@ -2304,6 +2304,8 @@ type ScorePayload = {
   topLevel: number;
   // Champions différents capturés au moins une fois (LoLdex), toutes runs confondues.
   dex: number;
+  // Champions aperçus en partie mais pas encore capturés (LoLdex).
+  seen: number;
   team: TeamMember[];
 };
 
@@ -2320,6 +2322,7 @@ type RankedPlayer = {
   games: number;
   topLevel: number;
   dex?: number; // absent tant que le joueur n'a pas renvoyé son score depuis l'ajout du LoLdex
+  seen?: number; // idem, depuis l'ajout des champions aperçus
   team?: TeamMember[]; // absent tant que le joueur n'a pas renvoyé son score depuis la mise à jour
   updatedAt: number;
 };
@@ -4708,8 +4711,7 @@ function DashboardPage({
                 <li
                   key={`${player.region}-${player.gameName}-${player.tagLine}`}
                   className={index === myRankedIndex ? "me" : ""}
-                  // L'équipe au survol ne sert qu'au classement par score.
-                  tabIndex={rankingMode === "score" ? 0 : undefined}
+                  tabIndex={0}
                 >
                   <b>{index + 1}</b>
                   <span>
@@ -4728,8 +4730,17 @@ function DashboardPage({
                       </>
                     )}
                   </strong>
-                  {/* Équipe actuelle du joueur, au survol (ou au focus clavier) : classement par score seulement. */}
-                  {rankingMode === "score" && (
+                  {/* Au survol (ou au focus clavier) : avancement du LoLdex en mode LoLdex, sinon
+                      l'équipe actuelle du joueur. */}
+                  {rankingMode === "dex" ? (
+                    <div className="dashboard-ranking-team dex" role="tooltip">
+                      <p>
+                        {player.dex === undefined
+                          ? "LoLdex inconnu"
+                          : `${player.dex} capturé${player.dex > 1 ? "s" : ""} et ${player.seen ?? 0} aperçu${(player.seen ?? 0) > 1 ? "s" : ""}`}
+                      </p>
+                    </div>
+                  ) : (
                     <div className="dashboard-ranking-team" role="tooltip">
                       {player.team && player.team.length > 0 ? (
                         <ul aria-label={`Équipe de ${player.gameName}`}>
@@ -5557,6 +5568,51 @@ function mergeDex(dex: Dex, captures: { id: string; at: number }[]): Dex | null 
   return next;
 }
 
+// Champions aperçus : croisés dans une partie synchronisée (le tien, les 9 autres joueurs, tes
+// victimes), capturés ou non. Gardés à part, comme les captures, pour survivre à l'historique
+// limité. Clé : identifiant du champion normalisé (Riot et Data Dragon l'écrivent pareil, à la
+// casse près, ex. FiddleSticks).
+const DEX_SEEN_STORAGE_KEY = "rift-vault-dex-seen";
+type DexSeenEntry = { firstAt: number; lastAt: number };
+type DexSeen = Record<string, DexSeenEntry>;
+
+function loadDexSeen(): DexSeen {
+  try {
+    const saved = JSON.parse(cloudStorage.getItem(DEX_SEEN_STORAGE_KEY) ?? "{}");
+    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+  } catch {
+    return {};
+  }
+}
+
+// Ajoute les champions des parties enregistrées ; null si rien de nouveau.
+function mergeDexSeen(seen: DexSeen, matches: MatchSummary[]): DexSeen | null {
+  let next: DexSeen | null = null;
+  const add = (name: string | undefined, at: number) => {
+    const key = name ? normalize(name) : "";
+    if (!key || !Number.isFinite(at)) return;
+    const entry = (next ?? seen)[key];
+    if (entry && entry.firstAt <= at && entry.lastAt >= at) return;
+    next ??= { ...seen };
+    next[key] = entry
+      ? { firstAt: Math.min(entry.firstAt, at), lastAt: Math.max(entry.lastAt, at) }
+      : { firstAt: at, lastAt: at };
+  };
+  for (const match of matches) {
+    if (match.remake) continue;
+    add(match.championName, match.playedAt);
+    for (const player of match.rating?.players ?? []) add(player.champion, match.playedAt);
+    for (const victim of match.victims ?? []) add(victim.champion, match.playedAt);
+  }
+  return next;
+}
+
+// Aperçus pas encore capturés : ceux que le LoLdex affiche comme « aperçus ».
+function countSeenOnly(seen: DexSeen, dex: Dex) {
+  const caught = new Set(Object.keys(dex).map(normalize));
+  return Object.keys(seen).filter((key) => !caught.has(key)).length;
+}
+
 // Illustration verticale du champion (écran de chargement), au format d'une carte.
 const loadingUrl = (id: string) => `${DDRAGON}/cdn/img/champion/loading/${id}_0.jpg`;
 
@@ -5606,13 +5662,15 @@ function LolDexPage({
   catalog,
   catalogLoading,
   dex,
+  seen,
 }: {
   catalog: Champion[];
   catalogLoading: boolean;
   dex: Dex;
+  seen: DexSeen;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "caught" | "missing">("all");
+  const [filter, setFilter] = useState<"all" | "caught" | "seen" | "missing">("all");
   useEffect(() => {
     // Prépare le son dès l'ouverture (on arrive ici par un clic, l'audio est donc autorisé).
     dexHoverSound.unlock();
@@ -5622,15 +5680,23 @@ function LolDexPage({
     () => new Map(catalog.map((champion) => [champion.id, shineTiming()])),
     [catalog],
   );
-  const caught = catalog.filter((champion) => dex[champion.id]).length;
+  // Trois états : capturé (couleur + contour argenté), aperçu en partie (couleur seule) ou
+  // inconnu (grisé). Un champion capturé compte comme capturé même s'il a aussi été aperçu.
+  const cards = catalog.map((champion, index) => {
+    const entry = dex[champion.id];
+    const sighting = entry ? undefined : seen[normalize(champion.id)];
+    const state = entry ? "caught" : sighting ? "seen" : "missing";
+    return { champion, number: index + 1, entry, sighting, state };
+  });
+  const caught = cards.filter((card) => card.state === "caught").length;
+  const spotted = cards.filter((card) => card.state === "seen").length;
   const percent = catalog.length ? Math.round((caught / catalog.length) * 100) : 0;
   const search = normalize(query);
-  const shown = catalog
-    .map((champion, index) => ({ champion, number: index + 1, entry: dex[champion.id] }))
-    .filter(({ champion, entry }) =>
-      (filter === "all" || (filter === "caught" ? entry : !entry)) &&
+  const shown = cards.filter(
+    ({ champion, state }) =>
+      (filter === "all" || state === filter) &&
       (!search || normalize(champion.name).includes(search)),
-    );
+  );
 
   return (
     <section className="history-page lodex-page page-enter">
@@ -5642,7 +5708,8 @@ function LolDexPage({
           </div>
           <h1>LoLdex</h1>
           <p>
-            Chaque champion capturé au fil des runs se colore ici, avec la date de sa première capture.
+            Un champion croisé en partie se colore ici ; une fois capturé au fil des runs, sa carte
+            reçoit un contour argenté, avec la date de sa première capture.
           </p>
         </div>
         <div className="lodex-progress" aria-label={`${caught} champions capturés sur ${catalog.length}`}>
@@ -5650,7 +5717,9 @@ function LolDexPage({
             {caught}
             <small> / {catalog.length || "–"}</small>
           </strong>
-          <span>capturés · {percent} %</span>
+          <span>
+            capturés · {percent} %{spotted > 0 && ` · ${spotted} aperçu${spotted > 1 ? "s" : ""}`}
+          </span>
           <i style={{ width: `${percent}%` }} aria-hidden="true" />
         </div>
       </header>
@@ -5668,7 +5737,8 @@ function LolDexPage({
             [
               ["all", `Tous (${catalog.length})`],
               ["caught", `Capturés (${caught})`],
-              ["missing", `Manquants (${catalog.length - caught})`],
+              ["seen", `Aperçus (${spotted})`],
+              ["missing", `Inconnus (${catalog.length - caught - spotted})`],
             ] as const
           ).map(([value, label]) => (
             <button
@@ -5689,17 +5759,19 @@ function LolDexPage({
         <p className="runlog-empty">Aucun champion ne correspond.</p>
       ) : (
         <ol className="lodex-grid">
-          {shown.map(({ champion, number, entry }) => {
+          {shown.map(({ champion, number, entry, sighting, state }) => {
             const count = entry?.keys.length ?? 0;
             return (
               <li
                 key={champion.id}
-                className={entry ? "caught" : "missing"}
+                className={state}
                 style={{ "--champion-color": champion.color, ...shineTimings.get(champion.id) } as React.CSSProperties}
                 title={
                   entry
                     ? `${champion.name} · capturé ${count > 1 ? `${count} fois, la première le` : "le"} ${formatDexDate(entry.firstAt)}`
-                    : `${champion.name} · jamais capturé`
+                    : sighting
+                      ? `${champion.name} · aperçu en partie le ${formatDexDate(sighting.firstAt)}, pas encore capturé`
+                      : `${champion.name} · jamais rencontré`
                 }
                 onPointerEnter={hoverCardSound}
                 onPointerMove={tiltCard}
@@ -5723,8 +5795,14 @@ function LolDexPage({
                         <b>{formatDexDate(entry.firstAt)}</b>
                         {count > 1 && <em>Capturé {count} fois</em>}
                       </>
+                    ) : sighting ? (
+                      <>
+                        <span>Aperçu le</span>
+                        <b>{formatDexDate(sighting.firstAt)}</b>
+                        <em>Pas encore capturé</em>
+                      </>
                     ) : (
-                      <span>Pas encore capturé</span>
+                      <span>Jamais rencontré</span>
                     )}
                   </div>
                   <footer>
@@ -5849,6 +5927,7 @@ export default function App({ account }: { account: Account }) {
 
   // LoLdex (déclaré ici : l'envoi du score au classement en dépend).
   const [dex, setDex] = useState<Dex>(loadDex);
+  const [dexSeen, setDexSeen] = useState<DexSeen>(loadDexSeen);
 
   // Envoie le score au classement quelques instants après chaque changement.
   useEffect(() => {
@@ -5873,6 +5952,7 @@ export default function App({ account }: { account: Account }) {
         runLog.history.reduce((sum, record) => sum + (record.games ?? 0), 0),
       topLevel: Math.max(...levels),
       dex: Object.keys(dex).length,
+      seen: countSeenOnly(dexSeen, dex),
       // Champions encore disponibles dans l'équipe (vide hors run).
       team: run.started
         ? inventory.map((champion) => ({
@@ -5891,7 +5971,7 @@ export default function App({ account }: { account: Account }) {
       else if (outcome === "ok") lastScoreSent.current = signature;
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [syncedAccount, runLog, inventory, run.started, dex]);
+  }, [syncedAccount, runLog, inventory, run.started, dex, dexSeen]);
 
   // Le compte saisi est conservé, avec les dernières parties déjà récupérées.
   useEffect(() => {
@@ -5924,6 +6004,17 @@ export default function App({ account }: { account: Account }) {
     setDex(next);
     cloudStorage.setItem(DEX_STORAGE_KEY, JSON.stringify(next));
   }, [runLog, inventory, dex]);
+
+  // LoLdex, champions aperçus : relus dans l'historique après chaque synchro et à chaque
+  // changement de page (l'onglet Historique peut aussi recharger les parties).
+  useEffect(() => {
+    setDexSeen((current) => {
+      const next = mergeDexSeen(current, loadStoredHistory().result?.matches ?? []);
+      if (!next) return current;
+      cloudStorage.setItem(DEX_SEEN_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, [historyVersion, page]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -6860,6 +6951,7 @@ export default function App({ account }: { account: Account }) {
           catalog={championCatalog}
           catalogLoading={catalogLoading}
           dex={dex}
+          seen={dexSeen}
         />
       ) : page === "ranking" ? (
         <RankingPage
