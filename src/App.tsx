@@ -198,7 +198,9 @@ function Icon({
     | "trophy"
     | "grid"
     | "sync"
-    | "book";
+    | "book"
+    | "sun"
+    | "moon";
   size?: number;
 }) {
   const paths = {
@@ -263,6 +265,13 @@ function Icon({
         <path d="M9 10.5h6" />
       </>
     ),
+    sun: (
+      <>
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+      </>
+    ),
+    moon: <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" />,
     check: <path d="m5 12 4 4L19 6" />,
     close: <path d="m6 6 12 12M18 6 6 18" />,
     trash: (
@@ -1313,14 +1322,13 @@ function ChampionWheel({
                   cx="100"
                   cy="100"
                   r="99"
-                  fill="#f1eee7"
-                  stroke="#161c1b"
+                  style={{ fill: "var(--paper)", stroke: "var(--ink)" }}
                   strokeWidth="0.8"
                 />
                 {entries.length === 0 && (
                   <>
-                    <circle cx="100" cy="100" r="96" fill="#e6e0d5" />
-                    <text x="100" y="100" textAnchor="middle" fill="#77756e" fontSize="7">
+                    <circle cx="100" cy="100" r="96" style={{ fill: "var(--paper-deep)" }} />
+                    <text x="100" y="100" textAnchor="middle" style={{ fill: "var(--muted)" }} fontSize="7">
                       Ajoute des entrées
                     </text>
                   </>
@@ -1334,7 +1342,7 @@ function ChampionWheel({
                       key={entry.id}
                       d={slicePath(start, end)}
                       fill={wheelColor(entries, index)}
-                      stroke="#f1eee7"
+                      style={{ stroke: "var(--paper)" }}
                       strokeWidth="0.8"
                     >
                       <title>{`${wheelLabel(entry)} — ${formatPercent(percentOf(entry.weight))}`}</title>
@@ -1358,7 +1366,7 @@ function ChampionWheel({
                     </text>
                   ),
                 )}
-                <circle cx="100" cy="100" r="7" fill="#161c1b" stroke="#f1eee7" strokeWidth="2" />
+                <circle cx="100" cy="100" r="7" style={{ fill: "var(--ink)", stroke: "var(--paper)" }} strokeWidth="2" />
               </svg>
             </div>
           </div>
@@ -3714,7 +3722,7 @@ function RunScoreChart({
                   width={contentWidth}
                   height={yOf(value) - yOf(value + POINTS_MILESTONE)}
                   fill={CHART_BANDS[Math.min(level, CHART_BANDS.length - 1)]}
-                  className="score-chart-band"
+                  className={`score-chart-band level-${Math.min(level, CHART_BANDS.length - 1)}`}
                 />
               ))}
               {/* Paliers de 100 en pointillés, graduations plus fines (zoom) en trait léger. */}
@@ -5054,6 +5062,15 @@ function SyncReportBanner({
 // ---------- LoLdex ----------
 // Tous les champions, grisés tant qu'ils n'ont jamais été capturés. Les captures sont gardées à
 // part (elles survivent à l'effacement de l'historique des runs) : date de la première, nombre.
+// Préférence de thème, gardée sur l'appareil (localStorage) : à défaut, celle du système.
+const THEME_STORAGE_KEY = "rift-vault-theme";
+type Theme = "light" | "dark";
+function currentTheme(): Theme {
+  const applied = document.documentElement.dataset.theme;
+  if (applied === "light" || applied === "dark") return applied;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 const DEX_STORAGE_KEY = "rift-vault-dex";
 type DexEntry = { firstAt: number; lastAt: number; keys: string[] };
 type Dex = Record<string, DexEntry>;
@@ -5152,12 +5169,10 @@ function LolDexPage({
   catalog,
   catalogLoading,
   dex,
-  inventory,
 }: {
   catalog: Champion[];
   catalogLoading: boolean;
   dex: Dex;
-  inventory: InventoryChampion[];
 }) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "caught" | "missing">("all");
@@ -5166,7 +5181,6 @@ function LolDexPage({
     () => new Map(catalog.map((champion) => [champion.id, shineTiming()])),
     [catalog],
   );
-  const inTeam = new Set(inventory.map((champion) => champion.id));
   const caught = catalog.filter((champion) => dex[champion.id]).length;
   const percent = catalog.length ? Math.round((caught / catalog.length) * 100) : 0;
   const search = normalize(query);
@@ -5249,21 +5263,31 @@ function LolDexPage({
                 onPointerMove={tiltCard}
                 onPointerLeave={resetTilt}
               >
-                {/* Carte à collectionner : illustration verticale, cadre, plaque du nom. */}
+                {/* Carte façon TCG : bandeau du nom, illustration encadrée, ligne de type (titre du
+                    champion), encart de texte (capture), pied avec extension, rareté et numéro. */}
                 <div className="lodex-card">
+                  <header className="lodex-head">
+                    <strong>{champion.name}</strong>
+                    <span>Nº {String(number).padStart(3, "0")}</span>
+                  </header>
                   <div className="lodex-art">
                     <img src={loadingUrl(champion.id)} alt="" loading="lazy" draggable={false} />
-                    {inTeam.has(champion.id) && <span className="lodex-badge">Dans l'équipe</span>}
-                    {count > 1 && <span className="lodex-count">×{count}</span>}
                   </div>
-                  <div className="lodex-plate">
-                    <strong>{champion.name}</strong>
-                    <span>{entry ? `Capturé le ${formatDexDate(entry.firstAt)}` : "Non capturé"}</span>
+                  <p className="lodex-type">{champion.title}</p>
+                  <div className="lodex-text">
+                    {entry ? (
+                      <>
+                        <span>Capturé le</span>
+                        <b>{formatDexDate(entry.firstAt)}</b>
+                        {count > 1 && <em>Capturé {count} fois</em>}
+                      </>
+                    ) : (
+                      <span>Pas encore capturé</span>
+                    )}
                   </div>
                   <footer>
-                    <span>LoLdex</span>
                     <span>
-                      {number} / {catalog.length}
+                      {number}/{catalog.length}
                     </span>
                   </footer>
                   <i className="lodex-shine" aria-hidden="true" />
@@ -5335,6 +5359,17 @@ export default function App({ account }: { account: Account }) {
   const [historyVersion, setHistoryVersion] = useState(0);
 
   useEffect(() => () => syncController.current?.abort(), []);
+
+  // Thème clair / sombre : appliqué sur <html> (index.html le pose déjà avant le premier rendu).
+  const [theme, setTheme] = useState<Theme>(currentTheme);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Stockage indisponible (navigation privée) : le thème vaut pour la session.
+    }
+  }, [theme]);
 
   // Menu du compte : se ferme au clic à côté ou avec Échap.
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -6104,10 +6139,21 @@ export default function App({ account }: { account: Account }) {
             </button>
             {accountMenuOpen && (
               <div className="account-dropdown" role="menu">
-                <p className="account-dropdown-head">
-                  <strong>{account.name}</strong>
+                <div className="account-dropdown-head">
+                  <p className="account-dropdown-name">
+                    <strong>{account.name}</strong>
+                    <button
+                    role="menuitem"
+                    className="theme-toggle"
+                    onClick={() => setTheme((value) => (value === "dark" ? "light" : "dark"))}
+                    title={theme === "dark" ? "Passer en mode clair" : "Passer en mode sombre"}
+                    aria-label={theme === "dark" ? "Passer en mode clair" : "Passer en mode sombre"}
+                  >
+                    <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />
+                    </button>
+                  </p>
                   <span className={`save-${saveStatus}`}>{saveLabel}</span>
-                </p>
+                </div>
                 <button
                   role="menuitem"
                   className={page === "history" ? "current" : ""}
@@ -6369,7 +6415,6 @@ export default function App({ account }: { account: Account }) {
           catalog={championCatalog}
           catalogLoading={catalogLoading}
           dex={dex}
-          inventory={run.started ? inventory : []}
         />
       ) : page === "ranking" ? (
         <RankingPage
