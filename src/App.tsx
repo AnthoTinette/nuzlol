@@ -105,6 +105,10 @@ function playableIds(team: { id: string; overexposure: number; exhausted?: boole
 // de la run en cours et utilisés sur un champion de l'équipe. Le sac se vide à la fin de la run.
 // Le catalogue (nom, effet, chance d'être tiré) vient de la table game_items : voir items.ts.
 
+// Objets masqués pour le moment : ni sac, ni annonce, ni règle. Les objets trouvés continuent de
+// s'ajouter au sac en coulisses, et seront là quand il réapparaîtra (passer à true).
+const SHOW_ITEMS = false;
+
 // Nombre pseudo-aléatoire stable dans [0, 1) tiré d'un texte (FNV-1a) : une même partie donne
 // toujours le même résultat, même si elle est recomptée.
 function stableRandom(text: string) {
@@ -5317,7 +5321,7 @@ function buildSyncReport(
   outcome.levelUps.forEach(({ name, to }) =>
     lines.push({ kind: "level", text: `${name} passe au niveau ${to}.` }),
   );
-  outcome.drops.forEach(({ item, badge }) => {
+  if (SHOW_ITEMS) outcome.drops.forEach(({ item, badge }) => {
     const def = itemDef(item);
     if (!def) return;
     lines.push({
@@ -7120,18 +7124,20 @@ export default function App({ account }: { account: Account }) {
                     </p>
                   </div>
                 </div>
-                <div className="rule-line">
-                  <span>
-                    <Icon name="archive" size={16} />
-                  </span>
-                  <div>
-                    <strong>Objets</strong>
-                    <p>
-                      {ITEM_DROP_PERCENT}% de chance par victoire, garanti en MVP/ACE · à utiliser
-                      sur ton équipe (fatigue, ennui)
-                    </p>
+                {SHOW_ITEMS && (
+                  <div className="rule-line">
+                    <span>
+                      <Icon name="archive" size={16} />
+                    </span>
+                    <div>
+                      <strong>Objets</strong>
+                      <p>
+                        {ITEM_DROP_PERCENT}% de chance par victoire, garanti en MVP/ACE · à utiliser
+                        sur ton équipe (fatigue, ennui)
+                      </p>
+                    </div>
                   </div>
-                </div>
+                )}
                 <div className="rule-line">
                   <span>
                     <Icon name="dice" size={16} />
@@ -7340,7 +7346,7 @@ export default function App({ account }: { account: Account }) {
             </div>
           )}
 
-          {run.started && (
+          {run.started && SHOW_ITEMS && (
             <ItemBagPanel items={runLog.current.items ?? {}} team={inventory} onUse={consumeItem} />
           )}
 
