@@ -5743,6 +5743,19 @@ type SyncOutcome = {
   blocked: { id: string; name: string; at: number }[]; // parties non comptées : champion épuisé joué
   steps: ScoreStep[]; // points de chaque partie comptée, dans l'ordre
   drops: { item: string; badge?: SpinBadge; matchId: string; win: boolean }[]; // un objet au plus par partie, dans l'ordre
+  games: SyncGame[]; // récap de chaque partie comptée, dans l'ordre
+};
+
+// Une partie comptée par la synchro, pour le récap de fin de synchro.
+type SyncGame = {
+  match: MatchSummary;
+  championId: string; // champion joué (identifiant Data Dragon s'il est dans l'équipe)
+  championName: string;
+  substitute: boolean;
+  delta: number; // points de run gagnés ou perdus sur cette partie
+  levelTo?: number; // nouveau niveau du champion joué (victoire)
+  departed: { name: string; reason: FledChampion["reason"] }[]; // champions partis à la fin de la partie
+  drop?: string; // objet trouvé
 };
 
 // Rejoue les parties dans l'ordre : chaque champion présent à la fin d'une partie qu'il n'a pas
@@ -5779,6 +5792,7 @@ function applyMatches(
   const blocked: { id: string; name: string; at: number }[] = [];
   const steps: ScoreStep[] = [];
   const drops: SyncOutcome["drops"] = [];
+  const games: SyncGame[] = [];
 
   for (const match of ordered) {
     const eligible = team.filter((champion) => match.playedAt > champion.syncedAt);
@@ -5894,6 +5908,18 @@ function applyMatches(
         ...(isSubstitute ? { substitute: true } : {}),
       },
     });
+    games.push({
+      match,
+      championId: played[0]?.id ?? match.championName,
+      championName: played[0]?.name ?? match.championName,
+      substitute: isSubstitute,
+      delta: pointsTotal(points) - pointsBefore,
+      levelTo: match.win && played[0] ? levelOf(played[0]) : undefined,
+      departed: fled
+        .filter((item) => item.at === match.playedAt)
+        .map((item) => ({ name: item.champion.name, reason: item.reason })),
+      drop: drops.find((found) => found.matchId === match.id)?.item,
+    });
     if (!team.length) break;
   }
 
@@ -5918,6 +5944,7 @@ function applyMatches(
     blocked,
     steps,
     drops,
+    games,
   };
 }
 
@@ -6155,14 +6182,16 @@ function ItemBagPanel({
       title: "Balls",
       hint: "À activer pour la prochaine partie",
       list: owned.filter(isBall),
+      empty: "Aucune ball pour l'instant.",
     },
     {
       key: "potions",
       title: "Potions",
       hint: "Sur un champion, ou pour le prochain obtenu",
       list: owned.filter((item) => !isBall(item)),
+      empty: "Aucune potion pour l'instant.",
     },
-  ].filter((group) => group.list.length);
+  ];
   const total = owned.reduce((sum, item) => sum + (items[item.id] ?? 0), 0);
 
   // Une case par objet, avec seulement son image et sa quantité. Survol (ou focus clavier) : bulle
@@ -6258,23 +6287,29 @@ function ItemBagPanel({
       {/* Contenu repliable (les objets actifs restent visibles au-dessus, même sac fermé). */}
       <div className="item-bag-body" id={bodyId} aria-hidden={!open}>
         <div className="item-bag-inner">
-          {groups.length ? (
-            <div className="item-bag-groups">
-              {groups.map((group) => (
-                <div className="item-bag-group" key={group.key}>
-                  <h3>
-                    {group.title}
-                    <em>{group.list.reduce((sum, item) => sum + (items[item.id] ?? 0), 0)}</em>
-                    <span>{group.hint}</span>
-                  </h3>
+          <div className="item-bag-groups">
+            {groups.map((group) => (
+              <div className="item-bag-group" key={group.key}>
+                <h3>
+                  {group.title}
+                  <em>{group.list.reduce((sum, item) => sum + (items[item.id] ?? 0), 0)}</em>
+                  <span>{group.hint}</span>
+                </h3>
+                {group.list.length ? (
                   <ul>{group.list.map(renderItem)}</ul>
-                </div>
-              ))}
-            </div>
-          ) : (
+                ) : (
+                  <div className="item-bag-slot-empty">
+                    <span className="item-slot-empty" aria-hidden="true" />
+                    <p>{group.empty}</p>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          {!total && (
             <p className="item-bag-empty">
-              Gagne des parties pour trouver des objets : potions pour ton équipe, balls pour mieux
-              capturer.
+              Joue des parties pour trouver des objets : {formatPercent(ITEM_DROP_PERCENT)} par
+              victoire (garanti en MVP / ACE), {formatPercent(DEFEAT_ITEM_DROP_PERCENT)} par défaite.
             </p>
           )}
           {notice && (
@@ -6535,14 +6570,25 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
   );
 }
 
-// Popup des objets trouvés en fin de partie : un objet identique trouvé plusieurs fois n'apparaît
-// qu'une fois, avec son nombre.
-function ItemDropDialog({
-  drops,
+// Récap de fin de synchro : une carte par partie comptée (résultat, stats, note, points, niveau,
+// départs) avec l'objet trouvé, puis le total de la synchro.
+const DEPARTED_LABEL: Record<FledChampion["reason"], string> = {
+  defeat: "perdu au combat",
+  fled: "s'est enfui (ennui)",
+  overexposed: "trop fatigué",
+  exhausted: "mort d'épuisement",
+};
+
+function SyncRecapDialog({
+  outcome,
+  scoreAfter,
+  catalog,
   onOpenBag,
   onClose,
 }: {
-  drops: SyncOutcome["drops"];
+  outcome: SyncOutcome;
+  scoreAfter: number;
+  catalog: Champion[];
   onOpenBag: () => void;
   onClose: () => void;
 }) {
@@ -6552,63 +6598,171 @@ function ItemDropDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const found: { def: ItemDef; count: number; losses: number; badges: SpinBadge[] }[] = [];
-  drops.forEach(({ item, badge, win }) => {
-    const def = itemDef(item);
-    if (!def) return;
-    let entry = found.find((candidate) => candidate.def.id === item);
-    if (!entry) found.push((entry = { def, count: 0, losses: 0, badges: [] }));
-    entry.count += 1;
-    if (!win) entry.losses += 1;
-    if (badge) entry.badges.push(badge);
-  });
-  if (!found.length) return null;
-  const total = found.reduce((sum, entry) => sum + entry.count, 0);
+  const games = outcome.games;
+  if (!games.length) return null;
+  const nameOf = (id: string) =>
+    catalog.find((champion) => normalize(champion.id) === normalize(id))?.name ?? id;
+  const idOf = (id: string) =>
+    catalog.find((champion) => normalize(champion.id) === normalize(id))?.id ?? id;
+  const delta = pointsTotal(outcome.points);
+  const drops = SHOW_ITEMS ? games.filter((game) => game.drop && itemDef(game.drop)).length : 0;
+  const single = games.length === 1;
+  const won = games.filter((game) => game.match.win).length;
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div
-        className="modal drop-modal"
-        role="alertdialog"
+        className={`modal recap-modal${single ? (games[0].match.win ? " win" : " loss") : ""}`}
+        role="dialog"
         aria-modal="true"
-        aria-labelledby="drop-title"
+        aria-labelledby="recap-title"
         onMouseDown={(event) => event.stopPropagation()}
       >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
         <div className="eyebrow">
-          <Icon name="spark" size={16} />
-          {total > 1 ? "OBJETS TROUVÉS" : "OBJET TROUVÉ"}
+          <Icon name="check" size={16} />
+          {single ? "RÉCAP DE LA PARTIE" : `RÉCAP DES ${games.length} PARTIES`}
         </div>
-        <h2 id="drop-title">
-          {total > 1 ? "Des objets rejoignent ton sac" : "Un objet rejoint ton sac"}
+        <h2 id="recap-title">
+          {single
+            ? games[0].match.win
+              ? "Victoire !"
+              : "Défaite"
+            : `${won} victoire${won > 1 ? "s" : ""}, ${games.length - won} défaite${
+                games.length - won > 1 ? "s" : ""
+              }`}
         </h2>
-        <ul className="drop-list">
-          {found.map(({ def, count, losses, badges }) => (
-            <li key={def.id} className={`drop-${itemKind(def)}`}>
-              <span className="drop-art">
-                <ItemIcon item={def} size={64} />
-                {count > 1 && <b>×{count}</b>}
-              </span>
-              <div>
-                <strong>{def.name}</strong>
-                <p>{def.description}</p>
-                <em>
-                  {count > 1
-                    ? `Trouvé sur ${count} parties${losses ? ` (dont ${losses} défaite${losses > 1 ? "s" : ""})` : ""}`
-                    : losses
-                      ? "Trouvé malgré la défaite"
-                      : "Trouvé en fin de partie"}
-                  {badges.length > 0 && ` · victoire ${badges.join(", ")}`}
-                </em>
-              </div>
-            </li>
-          ))}
-        </ul>
+
+        <ol className="recap-list">
+          {games.map((game) => {
+            const { match } = game;
+            const def = game.drop ? itemDef(game.drop) : undefined;
+            const details = [
+              queueLabels[match.queueId] ?? match.gameMode,
+              positionLabels[match.position],
+              formatDuration(match.durationSec),
+            ].filter(Boolean);
+            const ratio =
+              match.deaths === 0
+                ? "Parfait"
+                : `${((match.kills + match.assists) / match.deaths).toFixed(2)} KDA`;
+            return (
+              <li key={match.id} className={`recap-game ${match.win ? "win" : "loss"}`}>
+                <div className="recap-head">
+                  <img src={imageUrl(idOf(game.championId))} alt="" />
+                  <div className="recap-main">
+                    <strong>
+                      {nameOf(game.championName)}
+                      {match.rating?.badge && (
+                        <b className={`rating-badge ${match.rating.badge.toLowerCase()}`}>
+                          {match.rating.badge}
+                        </b>
+                      )}
+                      {game.substitute && <i className="recap-sub">Remplaçant</i>}
+                    </strong>
+                    <span>
+                      <em className="recap-result">{match.win ? "Victoire" : "Défaite"}</em>
+                      {" · "}
+                      {details.join(" · ")}
+                    </span>
+                  </div>
+                  <span className={`recap-delta ${game.delta < 0 ? "neg" : "pos"}`}>
+                    {signed(game.delta)}
+                    <small>pts</small>
+                  </span>
+                </div>
+
+                <dl className="recap-stats">
+                  <div>
+                    <dt>K / D / A</dt>
+                    <dd>
+                      {match.kills} / {match.deaths} / {match.assists}
+                      <small>{ratio}</small>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>CS</dt>
+                    <dd>
+                      {match.cs}
+                      <small>
+                        {match.durationSec
+                          ? `${(match.cs / (match.durationSec / 60)).toFixed(1)}/min`
+                          : ""}
+                      </small>
+                    </dd>
+                  </div>
+                  {match.rating && (
+                    <div>
+                      <dt>Note</dt>
+                      <dd>
+                        {ratingOutOf100(match.rating.score, match.rating.scale)}/100
+                        <small>
+                          {match.rating.rank}
+                          {match.rating.rank === 1 ? "er" : "e"} sur 10
+                        </small>
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                {(game.levelTo || game.departed.length > 0) && (
+                  <ul className="recap-events">
+                    {game.levelTo && (
+                      <li className="level">
+                        {nameOf(game.championName)} passe au niveau {game.levelTo}
+                      </li>
+                    )}
+                    {game.departed.map((left) => (
+                      <li key={left.name} className="left">
+                        {left.name} : {DEPARTED_LABEL[left.reason]}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {!SHOW_ITEMS ? null : def ? (
+                  <div className={`recap-drop drop-${itemKind(def)}`}>
+                    <span className="drop-art">
+                      <ItemIcon item={def} size={56} />
+                    </span>
+                    <div>
+                      <em>{match.win ? "Objet trouvé" : "Objet trouvé malgré la défaite"}</em>
+                      <strong>{def.name}</strong>
+                      <p>{def.description}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="recap-nodrop">Aucun objet trouvé sur cette partie.</p>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+
+        <div className="recap-total">
+          <span>
+            Points de run <b className={delta < 0 ? "neg" : "pos"}>{signed(delta)}</b>
+          </span>
+          <span>
+            Score <b>{scoreAfter}</b>
+          </span>
+          {outcome.winStreak > 0 && (
+            <span>
+              Série <b>{outcome.winStreak} V</b>
+            </span>
+          )}
+        </div>
+
         <div className="drop-actions">
-          <button className="secondary-button" onClick={onClose}>
-            Plus tard
-          </button>
-          <button className="primary-button" onClick={onOpenBag} autoFocus>
-            Ouvrir le sac
+          {drops > 0 && (
+            <button className="secondary-button" onClick={onOpenBag}>
+              Ouvrir le sac
+            </button>
+          )}
+          <button className="primary-button" onClick={onClose} autoFocus>
+            Continuer
           </button>
         </div>
       </div>
@@ -7062,8 +7216,81 @@ export default function App({ account }: { account: Account }) {
   const [riotId, setRiotId] = useState(() => loadStoredHistory().riotId);
   const region = REGION;
   const [fledAlert, setFledAlert] = useState<FledChampion[] | null>(null);
-  // Objets trouvés à la dernière synchro : popup affichée après celle des départs.
-  const [dropAlert, setDropAlert] = useState<SyncOutcome["drops"] | null>(null);
+  // Récap de la dernière synchro (parties et objets trouvés) : popup affichée après celle des départs.
+  const [recap, setRecap] = useState<{ outcome: SyncOutcome; scoreAfter: number } | null>(null);
+
+  // Mode dev : ouvre le récap de fin de game avec une victoire et une défaite tirées des vraies
+  // parties enregistrées (ou inventées), sans rien modifier aux données.
+  function openTestRecap() {
+    const stored = (loadStoredHistory().result?.matches ?? []).filter((match) => !match.remake);
+    const team = latest.current.inventory;
+    const fallback: MatchSummary = {
+      id: "dev-test",
+      championName: team[0]?.id ?? "Annie",
+      kills: 9,
+      deaths: 3,
+      assists: 11,
+      win: true,
+      remake: false,
+      cs: 182,
+      durationSec: 1724,
+      queueId: 420,
+      gameMode: "CLASSIC",
+      position: "MIDDLE",
+      playedAt: Date.now(),
+      rating: { score: 82, scale: 100, rank: 1, teamRank: 1, badge: "MVP" },
+    };
+    const win = stored.find((match) => match.win) ?? fallback;
+    const loss = stored.find((match) => !match.win) ?? {
+      ...fallback,
+      id: "dev-test-loss",
+      win: false,
+      kills: 2,
+      deaths: 7,
+      assists: 4,
+      rating: { score: 41, scale: 100, rank: 8, teamRank: 4 },
+    };
+    const randomItem = () => ITEMS[Math.floor(Math.random() * ITEMS.length)]?.id;
+    const game = (match: MatchSummary, delta: number, extra: Partial<SyncGame>): SyncGame => {
+      const member = team.find((champion) => normalize(champion.id) === normalize(match.championName));
+      return {
+        match,
+        championId: member?.id ?? match.championName,
+        championName: member?.name ?? match.championName,
+        substitute: false,
+        delta,
+        departed: [],
+        ...extra,
+      };
+    };
+    const games = [
+      game(win, 45, { levelTo: 3, drop: randomItem() }),
+      game(loss, -18, {
+        departed: [{ name: loss.championName, reason: "defeat" }],
+        drop: Math.random() < 0.5 ? randomItem() : undefined,
+      }),
+    ];
+    setRecap({
+      outcome: {
+        inventory: team,
+        fled: [],
+        levelUps: [],
+        points: { wins: 30, levelUps: 12, team: 3, losses: 10, lost: 8 },
+        counted: games.length,
+        possiblyMissed: false,
+        winStreak: 0,
+        streakReward: false,
+        rewardEarned: false,
+        exhausted: [],
+        rested: [],
+        blocked: [],
+        steps: [],
+        drops: [],
+        games,
+      },
+      scoreAfter: latest.current.runLog.current.points ?? 0,
+    });
+  }
   // Popup du tirage gagné par une série de victoires.
   const [rewardOpen, setRewardOpen] = useState(false);
   const [wheelNotice, setWheelNotice] = useState<WheelNotice | null>(null);
@@ -7761,7 +7988,7 @@ export default function App({ account }: { account: Account }) {
       );
       setSyncReport(buildSyncReport(outcome, scoreAfter, lastChance));
       if (outcome.fled.length) setFledAlert(outcome.fled);
-      if (SHOW_ITEMS && outcome.drops.length) setDropAlert(outcome.drops);
+      if (outcome.games.length) setRecap({ outcome, scoreAfter });
     } catch (caught) {
       if (!(caught instanceof DOMException && caught.name === "AbortError")) {
         setSyncReport({
@@ -8627,18 +8854,20 @@ export default function App({ account }: { account: Account }) {
       )}
 
       {fledAlert && <FledDialog fled={fledAlert} onClose={() => setFledAlert(null)} />}
-      {dropAlert && !fledAlert && (
-        <ItemDropDialog
-          drops={dropAlert}
-          onClose={() => setDropAlert(null)}
+      {recap && !fledAlert && (
+        <SyncRecapDialog
+          outcome={recap.outcome}
+          scoreAfter={recap.scoreAfter}
+          catalog={championCatalog}
+          onClose={() => setRecap(null)}
           onOpenBag={() => {
             localStorage.setItem(BAG_OPEN_STORAGE_KEY, "1");
-            setDropAlert(null);
+            setRecap(null);
             setPage("inventory");
           }}
         />
       )}
-      {rewardOpen && !fledAlert && !dropAlert && (
+      {rewardOpen && !fledAlert && !recap && (
         <StreakRewardDialog
           teamFull={totalChampions >= MAX_INVENTORY_SIZE}
           onDraw={drawStreakReward}
@@ -8696,7 +8925,7 @@ export default function App({ account }: { account: Account }) {
           </div>
         </div>
       )}
-      {import.meta.env.DEV && <DevTools catalog={championCatalog} />}
+      {import.meta.env.DEV && <DevTools catalog={championCatalog} onTestRecap={openTestRecap} />}
     </main>
   );
 }

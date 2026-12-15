@@ -213,7 +213,14 @@ async function saveAndReload() {
   window.location.reload();
 }
 
-export default function DevTools({ catalog }: { catalog: Champion[] }) {
+export default function DevTools({
+  catalog,
+  onTestRecap,
+}: {
+  catalog: Champion[];
+  // Ouvre le récap de fin de game avec des parties de test (aucune donnée modifiée).
+  onTestRecap?: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   // Garde-fou : jamais sur les vraies données, même si VITE_DATA_TABLE force user_data.
@@ -261,6 +268,16 @@ export default function DevTools({ catalog }: { catalog: Champion[] }) {
           >
             Tout réinitialiser
           </button>
+          {onTestRecap && (
+            <button
+              onClick={() => {
+                setOpen(false);
+                onTestRecap();
+              }}
+            >
+              Tester le récap de fin de game
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -869,10 +869,33 @@ main {
 
 .item-bag-empty {
   margin: 0;
-  padding: 22px 20px;
+  padding: 0 20px 20px;
   color: var(--muted-strong);
   font-size: 13px;
   text-align: center;
+}
+
+/* Partie du sac sans objet : un emplacement vide, comme une case libre de la boutique. */
+.item-bag-slot-empty {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.item-slot-empty {
+  flex: none;
+  width: 76px;
+  height: 76px;
+  border: 2px dashed rgb(200 170 110 / 0.45);
+  background:
+    radial-gradient(circle at 50% 45%, rgb(200 170 110 / 0.08), transparent 70%),
+    rgb(1 10 19 / 0.35);
+}
+
+.item-bag-slot-empty p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .item-bag-notice {
@@ -4385,41 +4408,256 @@ body.wheel-result-open #root {
   }
 }
 
-/* Popup « Objet trouvé » en fin de partie. */
-.drop-modal {
-  width: min(100%, 500px);
+/* Récap de fin de synchro : une carte par partie, puis le total. */
+.recap-modal {
+  --win: #547e73;
+  width: min(100%, 560px);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
   border-top: 4px solid #c8aa6e;
 }
 
-.drop-modal h2 {
+.recap-modal.win {
+  border-top-color: var(--win);
+}
+
+.recap-modal.loss {
+  border-top-color: var(--red);
+}
+
+.recap-modal h2 {
   margin-bottom: 20px;
 }
 
-.drop-list {
-  margin: 0 0 28px;
+.recap-modal.win h2 {
+  color: var(--win);
+}
+
+.recap-modal.loss h2 {
+  color: var(--red);
+}
+
+.recap-list {
+  margin: 0 0 18px;
   padding: 0;
   list-style: none;
   display: grid;
-  gap: 12px;
-  max-height: 46vh;
-  overflow-y: auto;
+  gap: 14px;
 }
 
-.drop-list li {
-  padding: 12px;
+.recap-game {
+  --recap-accent: var(--win);
   border: 1px solid var(--line);
+  border-left: 4px solid var(--recap-accent);
   background: var(--surface);
+  padding: 14px;
   display: grid;
-  grid-template-columns: 64px minmax(0, 1fr);
-  gap: 14px;
-  align-items: center;
+  gap: 12px;
   animation: drop-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
 }
 
-.drop-list li:nth-child(2) { animation-delay: 90ms; }
-.drop-list li:nth-child(3) { animation-delay: 180ms; }
-.drop-list li:nth-child(n + 4) { animation-delay: 270ms; }
+.recap-game.loss {
+  --recap-accent: var(--red);
+}
 
+.recap-game:nth-child(2) { animation-delay: 90ms; }
+.recap-game:nth-child(3) { animation-delay: 180ms; }
+.recap-game:nth-child(n + 4) { animation-delay: 270ms; }
+
+.recap-head {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+}
+
+.recap-head img {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border: 2px solid var(--recap-accent);
+}
+
+.recap-main {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.recap-main strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 16px;
+}
+
+.recap-main span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.recap-result {
+  color: var(--recap-accent);
+  font-style: normal;
+  font-weight: 700;
+}
+
+.recap-sub {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  color: var(--muted-strong);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.recap-delta {
+  display: grid;
+  justify-items: end;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.recap-delta small {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.recap-delta.pos,
+.recap-total .pos {
+  color: var(--win);
+}
+
+.recap-delta.neg,
+.recap-total .neg {
+  color: var(--red);
+}
+
+.recap-stats {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.recap-stats div {
+  padding: 8px 10px;
+  background: rgb(var(--paper-deep-rgb) / 0.5);
+}
+
+.recap-stats dt {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.recap-stats dd {
+  margin: 2px 0 0;
+  display: grid;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.recap-stats dd small {
+  color: var(--muted-strong);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.recap-events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.recap-events li::before {
+  margin-right: 6px;
+}
+
+.recap-events .level::before {
+  content: "▲";
+  color: var(--win);
+}
+
+.recap-events .left {
+  color: var(--red);
+}
+
+.recap-events .left::before {
+  content: "✕";
+}
+
+.recap-drop {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid rgb(200 170 110 / 0.45);
+  background: linear-gradient(100deg, rgb(200 170 110 / 0.16), transparent 70%);
+}
+
+.recap-drop .drop-art {
+  width: 56px;
+  height: 56px;
+  font-size: 34px;
+}
+
+.recap-drop em {
+  display: block;
+  color: #a8843f;
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.recap-drop strong {
+  font-size: 15px;
+}
+
+.recap-drop p {
+  margin: 2px 0 0;
+  color: var(--muted-strong);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.recap-nodrop {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+}
+
+.recap-total {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-bottom: 22px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted-strong);
+}
+
+.recap-total b {
+  margin-left: 4px;
+  color: var(--ink);
+  font-size: 16px;
+}
+
+/* Illustration d'un objet trouvé : cadre doré, rouge pour une ball, violet pour une potion shiny. */
 .drop-art {
   position: relative;
   width: 64px;
@@ -4458,21 +4696,6 @@ body.wheel-result-open #root {
   line-height: 1.4;
 }
 
-.drop-list strong {
-  font-size: 16px;
-}
-
-.drop-list p {
-  margin: 3px 0 4px;
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.drop-list em {
-  color: var(--muted);
-  font-size: 11px;
-  font-style: normal;
-}
 
 .drop-actions {
   display: flex;
@@ -4488,13 +4711,13 @@ body.wheel-result-open #root {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .drop-list li {
+  .recap-game {
     animation: none;
   }
 }
 
 @media (max-width: 600px) {
-  .drop-modal {
+  .recap-modal {
     padding: 30px 22px;
   }
 }
