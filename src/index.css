@@ -1319,20 +1319,38 @@ main {
 
 /* ---------- Page « Roue » ---------- */
 
+/* La roue occupe toute la largeur ; l'encadré « Ta liste » s'ouvre par-dessus, à gauche. */
 .wheel-layout {
+  position: relative;
   margin-top: clamp(42px, 6vw, 70px);
   display: grid;
-  grid-template-columns: minmax(280px, 0.46fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: clamp(28px, 4vw, 64px);
 }
 
 .wheel-panel {
-  position: relative;
+  position: absolute;
+  /* Sous la barre « Masquer la liste / Carrousel · Roue », qui reste accessible. */
+  top: 44px;
+  left: 0;
+  z-index: 20;
+  width: min(440px, 100%);
   border: 1px solid var(--ink);
   /* Marges égales à gauche et à droite : le contenu est centré dans l'encadré. */
   padding: 28px 34px;
-  background: rgb(var(--paper-deep-rgb) / 0.42);
+  /* Fond opaque : la roue passe dessous. */
+  background:
+    linear-gradient(rgb(var(--paper-deep-rgb) / 0.42), rgb(var(--paper-deep-rgb) / 0.42)),
+    var(--paper);
+  box-shadow: 0 22px 48px rgb(var(--shadow-rgb) / 0.3);
+  animation: wheel-panel-in 180ms ease-out;
+}
+
+@keyframes wheel-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
 }
 
 /* Le « 02 » vertical est posé dans la marge de gauche, hors de la mise en page du contenu. */
@@ -1675,9 +1693,175 @@ main {
   display: grid;
 }
 
+/* Choix carrousel / roue, juste au-dessus du tirage. */
+/* Au-dessus de la roue : repli de la liste à gauche, choix de l'affichage à droite. */
+.wheel-stage-bar {
+  justify-self: stretch;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: -22px;
+}
+
+.wheel-stage-bar .wheel-list-toggle {
+  margin-top: 0;
+}
+
+.wheel-panel[hidden] {
+  display: none;
+}
+
+/* La liste ne prend plus de place à côté : la roue standard peut être plus grande. */
+/* La roue standard se règle sur la hauteur de l’écran pour que la page tienne sans défiler :
+   --wheel-page-chrome = tout ce qui l’entoure verticalement (barre du haut, titre, bouton de
+   lancer, tirage du remplaçant, marges). */
+.wheel-page {
+  --wheel-page-chrome: 574px;
+  padding-top: 40px;
+  padding-bottom: 24px;
+}
+
+.wheel-page .wheel-layout {
+  margin-top: 24px;
+}
+
+.wheel-page .wheel-stage {
+  gap: 20px;
+}
+
+.wheel-layout .spin-wheel {
+  width: max(200px, min(100%, 640px, 100svh - var(--wheel-page-chrome)));
+}
+
+.wheel-style-toggle button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* Roue standard : disque à parts proportionnelles, pointeur fixe en haut. */
+.spin-wheel {
+  position: relative;
+  justify-self: center;
+  width: min(100%, 460px);
+  aspect-ratio: 1;
+  filter: drop-shadow(0 18px 26px rgb(var(--shadow-rgb) / 0.2));
+}
+
+.spin-wheel svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.spin-wheel-rim {
+  fill: var(--paper-deep);
+  stroke: rgb(var(--ink-rgb) / 0.3);
+  stroke-width: 0.8;
+}
+
+.spin-wheel-rotor {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  transition-property: transform;
+  transition-timing-function: cubic-bezier(0.08, 0.62, 0.08, 1);
+  will-change: transform;
+}
+
+.spin-wheel-rotor > g {
+  transition: opacity 300ms ease;
+}
+
+/* Après le tirage, les autres parts s'effacent pour laisser voir la gagnante. */
+.spin-wheel-rotor > g.dimmed {
+  opacity: 0.35;
+}
+
+.spin-wheel-edge {
+  fill: none;
+  stroke: var(--paper);
+  stroke-width: 1.2;
+}
+
+.spin-wheel-label {
+  fill: #fff;
+  font-family: "Manrope", sans-serif;
+  font-weight: 800;
+  dominant-baseline: middle;
+  paint-order: stroke;
+  stroke: rgb(0 0 0 / 0.35);
+  stroke-width: 0.6;
+}
+
+/* Survol d'une part de champion : une copie de la part, agrandie depuis le centre de la roue,
+   passe par-dessus les autres (elle peut déborder du disque). */
+.spin-wheel svg {
+  overflow: visible;
+}
+
+.spin-wheel-zoom {
+  pointer-events: none;
+  opacity: 0;
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  transform: scale(1);
+  filter: drop-shadow(0 0 0 rgb(var(--shadow-rgb) / 0));
+  /* La copie est identique à la part tant qu’elle n’est pas agrandie : elle apparaît d’un coup,
+     seuls la taille et l ombre bougent. En sortie, elle disparaît une fois revenue à sa place. */
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0ms linear 320ms;
+}
+
+.spin-wheel-zoom.visible {
+  opacity: 1;
+  transform: scale(1.25);
+  filter: drop-shadow(0 4px 6px rgb(var(--shadow-rgb) / 0.45));
+  transition:
+    transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0ms;
+}
+
+.spin-wheel-zoom-edge {
+  fill: none;
+  stroke: var(--paper);
+  stroke-width: 1.2;
+}
+
+.spin-wheel-percent {
+  stroke: rgb(0 0 0 / 0.55);
+  stroke-width: 1.4;
+}
+
+.spin-wheel-empty {
+  fill: var(--muted);
+  font-size: 8px;
+}
+
+.spin-wheel-hub {
+  fill: var(--ink);
+  stroke: var(--paper);
+  stroke-width: 2.5;
+}
+
+.spin-wheel-pointer {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  z-index: 1;
+  border-left: 15px solid transparent;
+  border-right: 15px solid transparent;
+  border-top: 28px solid var(--red);
+  transform: translateX(-50%);
+  filter: drop-shadow(0 3px 4px rgb(var(--shadow-rgb) / 0.4));
+}
+
 /* Carrousel horizontal : la bande défile sous un repère fixe au centre. */
 .wheel-carousel {
-  --carousel-height: 260px;
+  --carousel-height: 340px;
   position: relative;
   justify-self: stretch;
   height: calc(var(--carousel-height) + 36px);
@@ -1686,6 +1870,22 @@ main {
   border: 1px solid rgb(var(--ink-rgb) / 0.14);
   background: var(--paper-deep);
   box-shadow: inset 0 0 0 4px var(--paper), 0 18px 30px rgb(var(--shadow-rgb) / 0.14);
+  /* Bande incurvée : bandelettes posées sur un cylindre vu de face (voir CAROUSEL_STRIPS). Leur
+     position est en cqw, la largeur du carrousel. */
+  perspective: 1100px;
+  container-type: inline-size;
+}
+
+.wheel-strip {
+  position: absolute;
+  top: 18px;
+  height: var(--carousel-height);
+  overflow: hidden;
+  backface-visibility: hidden;
+}
+
+.wheel-strip .wheel-track {
+  top: 0;
 }
 
 /* Fondu sur les bords pour donner la profondeur d'un carrousel. */
@@ -1769,7 +1969,7 @@ main {
   background: var(--tile-color);
   border-bottom: 5px solid var(--tile-color);
   user-select: none;
-  transition: transform 300ms ease, box-shadow 300ms ease, filter 300ms ease;
+  transition: scale 300ms ease, box-shadow 300ms ease, filter 300ms ease;
 }
 
 .wheel-tile img {
@@ -1810,6 +2010,14 @@ main {
   flex: none;
   white-space: nowrap;
   letter-spacing: 12px;
+}
+
+/* Version légère pour la bande (copiée dans chaque bandelette) : le même motif en image de fond. */
+.wheel-tile-miss-bg.light {
+  inset: -60%;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='52'%3E%3Cg font-size='20' opacity='0.4'%3E%3Ctext x='0' y='20'%3E%F0%9F%96%95%3C/text%3E%3Ctext x='32' y='46'%3E%F0%9F%96%95%3C/text%3E%3C/g%3E%3C/svg%3E");
+  background-size: 64px 52px;
+  opacity: 1;
 }
 
 /* Quinconce : décale une ligne sur deux d'un demi-motif (emoji + espacement). */
@@ -1869,9 +2077,9 @@ main {
 }
 
 @keyframes wheel-tile-won {
-  0% { transform: scale(1); }
-  40% { transform: scale(1.06); }
-  100% { transform: scale(1); }
+  0% { scale: 1; }
+  40% { scale: 1.06; }
+  100% { scale: 1; }
 }
 
 /* Avant le lancer : toutes les entrées côte à côte sur toute la largeur, chacune proportionnelle à
@@ -1879,12 +2087,13 @@ main {
 .wheel-carousel.overview::before,
 .wheel-carousel.overview::after,
 .wheel-carousel.overview .wheel-marker,
-.wheel-carousel.overview .wheel-track {
+.wheel-carousel.overview .wheel-strip {
   visibility: hidden;
 }
 
 .wheel-overview {
   position: absolute;
+  z-index: 2;
   top: 18px;
   left: 18px;
   right: 18px;
@@ -1956,16 +2165,9 @@ main {
   content: none;
 }
 
-/* Carrousel à l'arrêt : le portrait survolé grossit légèrement. */
-.wheel-carousel:not(.spinning):not(.overview) .wheel-tile:not(.text):hover {
-  z-index: 2;
-  transform: scale(1.06);
-  box-shadow: 0 12px 26px rgb(var(--shadow-rgb) / 0.4);
-}
-
 @media (max-width: 600px) {
   .wheel-carousel {
-    --carousel-height: 200px;
+    --carousel-height: 250px;
   }
 }
 

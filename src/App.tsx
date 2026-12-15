@@ -672,6 +672,35 @@ const CAROUSEL_MIN_WIDTH = 84;
 const CAROUSEL_MAX_WIDTH = 300;
 // Copies de la bande placées avant la position de repos, pour toujours remplir la fenêtre à gauche.
 const CAROUSEL_LEAD_PX = 900;
+// Courbure de la bande : rayon du cylindre, en largeurs de fenêtre (plus petit = plus incurvé).
+const CAROUSEL_CURVE = 0.85;
+// La fenêtre est découpée en bandelettes verticales posées sur le cylindre (perspective du
+// carrousel) ; chacune montre sa portion de la bande, qui défile dedans. Les portraits sont ainsi
+// pliés sur toute leur largeur. Tout est en cqw (largeur du carrousel) : l'angle de chaque
+// bandelette ne dépend pas de la taille de l'écran.
+// Vu de face, le cylindre est plus étroit que la bande à plat : les bandelettes couvrent donc
+// CAROUSEL_STRIP_SPAN fois la largeur de la fenêtre, pour en remplir les bords.
+const CAROUSEL_STRIP_COUNT = 22;
+const CAROUSEL_STRIP_SPAN = 1.4;
+const CAROUSEL_STRIPS = Array.from({ length: CAROUSEL_STRIP_COUNT }, (_, index) => {
+  const share = CAROUSEL_STRIP_SPAN / CAROUSEL_STRIP_COUNT;
+  // Bord gauche et centre de la bandelette, en fraction de largeur depuis le centre de la fenêtre.
+  const from = -CAROUSEL_STRIP_SPAN / 2 + index * share;
+  const center = from + share / 2;
+  const angle = center / CAROUSEL_CURVE;
+  const shiftX = (CAROUSEL_CURVE * Math.sin(angle) - center) * 100;
+  const shiftZ = CAROUSEL_CURVE * (Math.cos(angle) - 1) * 100;
+  return {
+    style: {
+      left: `${(from + 0.5) * 100}%`,
+      // 1 px de plus : les bandelettes se chevauchent, pas de fente entre deux.
+      width: `calc(${share * 100}% + 1px)`,
+      transform: `translate3d(${shiftX}cqw, 0, ${shiftZ}cqw) rotateY(${angle}rad)`,
+    },
+    // La bande garde son origine au centre de la fenêtre, quelle que soit la bandelette.
+    trackLeft: `${-from * 100}cqw`,
+  };
+});
 // Distance minimale parcourue par un lancer.
 const CAROUSEL_TRAVEL_PX = 7300;
 
@@ -835,6 +864,12 @@ const dexHoverSound = createClipSound({
   minGapMs: 45,
 });
 
+// Affichage du tirage choisi par le joueur : carrousel (par défaut) ou roue standard.
+type WheelStyle = "carousel" | "wheel";
+const WHEEL_STYLE_KEY = "rift-vault-wheel-style";
+const loadWheelStyle = (): WheelStyle =>
+  cloudStorage.getItem(WHEEL_STYLE_KEY) === "wheel" ? "wheel" : "carousel";
+
 // Carrousel de tirage, partagé par la roue et le tirage du champion remplaçant.
 // Au repos, `rest` est sous le repère ; pendant un lancer, la bande glisse jusqu'à `landing`.
 function WheelCarousel({
@@ -847,7 +882,7 @@ function WheelCarousel({
   overview = false,
   label,
   emptyLabel,
-}: {
+}: SpinnerProps & {
   entries: WheelEntry[];
   spinning: boolean;
   // Avant le lancer : toutes les entrées côte à côte sur toute la largeur, chacune selon sa part.
@@ -881,6 +916,7 @@ function WheelCarousel({
   const trackRef = useRef<HTMLDivElement>(null);
   const layoutRef = useRef(carousel);
   layoutRef.current = carousel;
+
   useEffect(() => {
     if (!spinning) return;
     let frame = 0;
@@ -910,12 +946,16 @@ function WheelCarousel({
   }, [spinning]);
 
   // Contenu d'une carte : portrait, fond de 🖕 ou texte, puis nom et pourcentage en bas.
-  const tileBody = (entry: WheelEntry, percent: string) => {
+  const tileBody = (entry: WheelEntry, percent: string, light = false) => {
     const miss = isMissEntry(entry);
     return (
       <>
         {entry.champion ? (
           <img src={loadingUrl(entry.champion.id)} alt="" draggable={false} />
+        ) : miss && light ? (
+          // Même motif en image de fond : la bande est copiée dans chaque bandelette, des
+          // centaines de lignes d'emojis seraient trop lourdes.
+          <span className="wheel-tile-miss-bg light" aria-hidden="true" />
         ) : miss ? (
           <span className="wheel-tile-miss-bg" aria-hidden="true">
             {/* Lignes en quinconce : une ligne sur deux est décalée d'un demi-motif. */}
@@ -935,6 +975,28 @@ function WheelCarousel({
       </>
     );
   };
+  // Cartes de la bande (toutes ses copies), construites une fois et reprises dans chaque bandelette.
+  const bandTiles = Array.from({ length: carousel.copies }, (_, copy) =>
+    carousel.tiles.map(({ entry, start, width }, index) => {
+      const miss = isMissEntry(entry);
+      const won = copy === carousel.lead && index === winnerIndex && rest.index === index;
+      const percent = formatPercent(percentOf(entry.weight));
+      return (
+        <div
+          key={`${copy}-${entry.id}`}
+          className={`wheel-tile${entry.champion ? "" : " text"}${miss ? " miss" : ""}${won ? " won" : ""}`}
+          style={{
+            left: copy * carousel.length + start,
+            width,
+            ["--tile-color" as string]: wheelColor(entries, index),
+          }}
+          title={showPercent ? `${wheelLabel(entry)} — ${percent}` : wheelLabel(entry)}
+        >
+          {tileBody(entry, percent, true)}
+        </div>
+      );
+    }),
+  );
   const showOverview = overview && !spinning && entries.length > 0;
   // Part survolée dans l'aperçu : son portrait s'affiche en grand.
   const [zoomed, setZoomed] = useState<number | null>(null);
@@ -996,37 +1058,311 @@ function WheelCarousel({
       {entries.length === 0 ? (
         <p className="wheel-carousel-empty">{emptyLabel}</p>
       ) : (
-        <div
-          ref={trackRef}
-          className="wheel-track"
-          style={{
-            transform: `translateX(${-offset}px)`,
-            transitionDuration: spinning ? `${SPIN_DURATION_MS}ms` : "0ms",
-          }}
-        >
-          {Array.from({ length: carousel.copies }, (_, copy) =>
-            carousel.tiles.map(({ entry, start, width }, index) => {
-              const miss = isMissEntry(entry);
-              const won = copy === carousel.lead && index === winnerIndex && rest.index === index;
-              const percent = formatPercent(percentOf(entry.weight));
-              return (
-                <div
-                  key={`${copy}-${entry.id}`}
-                  className={`wheel-tile${entry.champion ? "" : " text"}${miss ? " miss" : ""}${won ? " won" : ""}`}
-                  style={{
-                    left: copy * carousel.length + start,
-                    width,
-                    ["--tile-color" as string]: wheelColor(entries, index),
-                  }}
-                  title={showPercent ? `${wheelLabel(entry)} — ${percent}` : wheelLabel(entry)}
-                >
-                  {tileBody(entry, percent)}
-                </div>
-              );
-            }),
-          )}
-        </div>
+        CAROUSEL_STRIPS.map((strip, stripIndex) => (
+          <div key={stripIndex} className="wheel-strip" style={strip.style}>
+            <div
+              ref={stripIndex === 0 ? trackRef : undefined}
+              className="wheel-track"
+              style={{
+                left: strip.trackLeft,
+                transform: `translateX(${-offset}px)`,
+                transitionDuration: spinning ? `${SPIN_DURATION_MS}ms` : "0ms",
+              }}
+            >
+              {bandTiles}
+            </div>
+          </div>
+        ))
       )}
+    </div>
+  );
+}
+
+// Roue standard : un disque dont chaque part suit son pourcentage, avec le portrait du champion.
+// Mêmes propriétés que WheelCarousel (le choix entre les deux se fait dans la page Roue) : la part
+// `landing` finit sous le pointeur, en haut. Le disque garde sa position entre deux lancers.
+type SpinnerProps = {
+  entries: WheelEntry[];
+  spinning: boolean;
+  rest: CarouselRest;
+  landing: CarouselRest;
+  winnerId?: string | null;
+  showPercent?: boolean;
+  overview?: boolean;
+  label: string;
+  emptyLabel: string;
+};
+
+// Tours complets minimum d'un lancer.
+const WHEEL_TURNS = 7;
+// Rayon du disque (repère SVG de 200 × 200, centre en 100, 100).
+const WHEEL_RADIUS = 96;
+
+// Point du cercle à `angle` degrés, comptés dans le sens horaire depuis le haut.
+function wheelPoint(angle: number, radius = WHEEL_RADIUS) {
+  const radians = (angle * Math.PI) / 180;
+  return [100 + radius * Math.sin(radians), 100 - radius * Math.cos(radians)];
+}
+
+function wheelSlicePath(start: number, end: number) {
+  const [x1, y1] = wheelPoint(start);
+  const [x2, y2] = wheelPoint(end);
+  const large = end - start > 180 ? 1 : 0;
+  return `M100 100 L${x1} ${y1} A${WHEEL_RADIUS} ${WHEEL_RADIUS} 0 ${large} 1 ${x2} ${y2}Z`;
+}
+
+// Médaillon du portrait : le plus grand cercle qui tient dans la part, en laissant au-dessus de lui
+// (vers le bord) la bande du pourcentage. distance = distance de son centre au centre de la roue.
+const WHEEL_MEDAL_MAX = 30;
+const WHEEL_MEDAL_MIN = 7;
+const WHEEL_MEDAL_MARGIN = 5;
+// Bande réservée au pourcentage entre le médaillon et le bord de la roue.
+const WHEEL_PERCENT_BAND = 11;
+function wheelMedal(span: number, reserve = 0) {
+  const outer = WHEEL_RADIUS - WHEEL_MEDAL_MARGIN - reserve;
+  const sine = span >= 180 ? 1 : Math.sin((span * Math.PI) / 360);
+  const radius = Math.min(WHEEL_MEDAL_MAX, (outer * sine) / (1 + sine));
+  return { radius, distance: outer - radius };
+}
+
+function SpinWheel({
+  entries,
+  spinning,
+  landing,
+  winnerId,
+  showPercent = true,
+  label,
+  emptyLabel,
+}: SpinnerProps) {
+  const ids = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0);
+  const percentOf = (weight: number) => (totalWeight ? (weight / totalWeight) * 100 : 0);
+  let cursor = 0;
+  const slices = entries.map((entry, index) => {
+    const span = entries.length === 1 ? 360 : (percentOf(entry.weight) / 100) * 360;
+    const slice = { entry, index, start: cursor, span, end: cursor + span };
+    cursor += span;
+    return slice;
+  });
+
+  // Angle du disque. Un lancer ajoute plusieurs tours puis s'arrête pour que le point visé de la
+  // part gagnante soit sous le pointeur (le haut du disque est à l'angle 0).
+  const [rotation, setRotation] = useState(0);
+  const slicesRef = useRef(slices);
+  slicesRef.current = slices;
+  useEffect(() => {
+    if (!spinning) return;
+    const target = slicesRef.current[landing.index];
+    if (!target) return;
+    const angle = target.start + target.span * landing.fraction;
+    setRotation((current) => current - (current % 360) + 360 * WHEEL_TURNS + (360 - angle));
+    // Le lancer ne dépend que de son départ : landing est fixé en même temps que spinning.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spinning]);
+
+  // Tic à chaque part qui passe sous le pointeur (angle réel lu à chaque image, comme le carrousel).
+  const rotorRef = useRef<SVGGElement>(null);
+  useEffect(() => {
+    if (!spinning) return;
+    let frame = 0;
+    let lastIndex = -1;
+    const loop = () => {
+      const rotor = rotorRef.current;
+      const list = slicesRef.current;
+      if (rotor && list.length > 1) {
+        const matrix = new DOMMatrixReadOnly(getComputedStyle(rotor).transform);
+        const turned = (Math.atan2(matrix.b, matrix.a) * 180) / Math.PI;
+        const under = (((-turned) % 360) + 360) % 360;
+        const index = list.findIndex((slice) => under >= slice.start && under < slice.end);
+        if (lastIndex !== -1 && index !== lastIndex) tickSound.play();
+        lastIndex = index;
+      }
+      frame = requestAnimationFrame(loop);
+    };
+    frame = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(frame);
+  }, [spinning]);
+
+  const winnerIndex =
+    winnerId && !spinning ? entries.findIndex((entry) => entry.id === winnerId) : -1;
+  // Part survolée : elle s'agrandit (pas pendant le lancer).
+  const [zoomed, setZoomed] = useState<number | null>(null);
+
+  type Slice = (typeof slices)[number];
+  const sliceClip = ({ entry }: Slice) =>
+    `url(#${ids}-clip-${entry.id.replace(/[^a-zA-Z0-9_-]/g, "")})`;
+  // Contenu d'une part : fond, illustration, 🖕 de la non-capture, pourcentage ou libellé.
+  const sliceBody = ({ entry, index, start, span }: Slice) => {
+    const miss = isMissEntry(entry);
+    const mid = start + span / 2;
+    // Rectangle de l'illustration, la part tournée vers le haut : du centre jusqu'au bord, aussi
+    // large que la part à l'extérieur. L'illustration est calée en haut (visage au bord de la roue).
+    const width =
+      span >= 180 ? WHEEL_RADIUS * 2 : 2 * WHEEL_RADIUS * Math.sin((span * Math.PI) / 360);
+    const height = span > 180 ? WHEEL_RADIUS * 2 : WHEEL_RADIUS;
+    const percent = formatPercent(percentOf(entry.weight));
+    const found = wheelMedal(span, showPercent ? WHEEL_PERCENT_BAND : 0);
+    const medal = found.radius >= WHEEL_MEDAL_MIN ? found : null;
+    // Pourcentage dans la bande près du bord, à une taille qui tient dans la largeur de la part.
+    const percentRadius = WHEEL_RADIUS - WHEEL_MEDAL_MARGIN - WHEEL_PERCENT_BAND / 2 + 1;
+    const chord =
+      span >= 180 ? percentRadius * 2 : 2 * percentRadius * Math.sin((span * Math.PI) / 360);
+    const percentSize = Math.min(9, (chord * 0.85) / (percent.length * 0.6));
+    return (
+      <>
+        <rect
+          x="0"
+          y="0"
+          width="200"
+          height="200"
+          fill={miss ? `url(#${ids}-miss)` : wheelColor(entries, index)}
+        />
+        {entry.champion && (
+          <image
+            href={loadingUrl(entry.champion.id)}
+            x={100 - Math.max(width, 6) / 2}
+            y={100 - WHEEL_RADIUS}
+            width={Math.max(width, 6)}
+            height={height}
+            preserveAspectRatio="xMidYMin slice"
+            transform={`rotate(${mid} 100 100)`}
+          />
+        )}
+        {/* Non-capture : le 🖕 au centre de sa part. */}
+        {miss && medal && (
+          <text
+            x="100"
+            y={100 - medal.distance}
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontSize={medal.radius * 1.15}
+            transform={`rotate(${mid} 100 100)`}
+          >
+            {MISS_EMOJI}
+          </text>
+        )}
+        {showPercent && (entry.champion || miss) && percentSize >= 3.5 && (
+          <text
+            x="100"
+            y={100 - percentRadius}
+            className="spin-wheel-label spin-wheel-percent"
+            textAnchor="middle"
+            fontSize={percentSize}
+            transform={`rotate(${mid} 100 100)`}
+          >
+            {percent}
+          </text>
+        )}
+        {!entry.champion && !miss && span >= 8 && (
+          <text
+            x="100"
+            y={100 - WHEEL_RADIUS + 10}
+            className="spin-wheel-label"
+            fontSize={Math.min(8, Math.max(4.5, span * 0.3))}
+            transform={`rotate(${mid} 100 100) rotate(90 100 ${100 - WHEEL_RADIUS + 10})`}
+          >
+            {wheelLabel(entry, 12)}
+            {showPercent && ` · ${percent}`}
+          </text>
+        )}
+      </>
+    );
+  };
+
+  return (
+    <div className={`spin-wheel${spinning ? " spinning" : ""}`} role="img" aria-label={label}>
+      <div className="spin-wheel-pointer" aria-hidden="true" />
+      <svg viewBox="0 0 200 200">
+        <defs>
+          {/* Fond de la non-capture : 🖕 en quinconce, comme sur le carrousel. */}
+          <pattern
+            id={`${ids}-miss`}
+            width="16"
+            height="16"
+            patternUnits="userSpaceOnUse"
+            patternTransform="rotate(-18)"
+          >
+            <rect width="16" height="16" fill={MISS_COLOR} />
+            <text x="2" y="7" fontSize="6.5" opacity="0.45">
+              {MISS_EMOJI}
+            </text>
+            <text x="10" y="15" fontSize="6.5" opacity="0.45">
+              {MISS_EMOJI}
+            </text>
+          </pattern>
+          {slices.map(({ entry, start, end }) => (
+            <clipPath key={entry.id} id={`${ids}-clip-${entry.id.replace(/[^a-zA-Z0-9_-]/g, "")}`}>
+              {entries.length === 1 ? (
+                <circle cx="100" cy="100" r={WHEEL_RADIUS} />
+              ) : (
+                <path d={wheelSlicePath(start, end)} />
+              )}
+            </clipPath>
+          ))}
+        </defs>
+        <circle cx="100" cy="100" r="99" className="spin-wheel-rim" />
+        {entries.length === 0 ? (
+          <text x="100" y="130" textAnchor="middle" className="spin-wheel-empty">
+            {emptyLabel}
+          </text>
+        ) : (
+          <g
+            ref={rotorRef}
+            className="spin-wheel-rotor"
+            style={{
+              transform: `rotate(${rotation}deg)`,
+              transitionDuration: spinning ? `${SPIN_DURATION_MS}ms` : "0ms",
+            }}
+          >
+            {slices.map((slice) => (
+              <g
+                key={slice.entry.id}
+                clipPath={sliceClip(slice)}
+                className={
+                  winnerIndex >= 0 && winnerIndex !== slice.index ? "dimmed" : undefined
+                }
+                onPointerEnter={() => setZoomed(slice.index)}
+                onPointerLeave={() =>
+                  setZoomed((current) => (current === slice.index ? null : current))
+                }
+              >
+                <title>
+                  {showPercent
+                    ? `${wheelLabel(slice.entry)} — ${formatPercent(percentOf(slice.entry.weight))}`
+                    : wheelLabel(slice.entry)}
+                </title>
+                {sliceBody(slice)}
+                {/* Séparation entre deux parts. */}
+                {entries.length > 1 && (
+                  <path
+                    d={wheelSlicePath(slice.start, slice.end)}
+                    className="spin-wheel-edge"
+                  />
+                )}
+              </g>
+            ))}
+            {/* Survol d'un champion : sa part s'agrandit depuis le centre, par-dessus les autres. */}
+            {slices.map((slice) =>
+              slice.entry.champion ? (
+                <g
+                  key={slice.entry.id}
+                  aria-hidden="true"
+                  className={`spin-wheel-zoom${zoomed === slice.index && !spinning ? " visible" : ""}`}
+                >
+                  <g clipPath={sliceClip(slice)}>{sliceBody(slice)}</g>
+                  {entries.length > 1 && (
+                    <path
+                      d={wheelSlicePath(slice.start, slice.end)}
+                      className="spin-wheel-zoom-edge"
+                    />
+                  )}
+                </g>
+              ) : null,
+            )}
+          </g>
+        )}
+        <circle cx="100" cy="100" r="8" className="spin-wheel-hub" />
+      </svg>
     </div>
   );
 }
@@ -1305,6 +1641,22 @@ function ChampionWheel({
   // Le carrousel affiche la roue, ou l'échantillon du tirage du remplaçant jusqu'à la prochaine
   // action sur la roue (lancer, ajout, retrait, réglage des chances).
   const [carouselMode, setCarouselMode] = useState<"wheel" | "substitute">("wheel");
+  // Affichage choisi par le joueur : carrousel ou roue standard (gardé sur son compte).
+  const [wheelStyle, setWheelStyle] = useState<WheelStyle>(loadWheelStyle);
+  useEffect(() => {
+    cloudStorage.setItem(WHEEL_STYLE_KEY, wheelStyle);
+  }, [wheelStyle]);
+  const Spinner = wheelStyle === "wheel" ? SpinWheel : WheelCarousel;
+  // Encadré « Ta liste » : caché à l'arrivée, il s'ouvre par-dessus la roue sans la déplacer.
+  const [listHidden, setListHidden] = useState(true);
+  useEffect(() => {
+    if (listHidden) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setListHidden(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [listHidden]);
   const carouselRef = useRef<HTMLDivElement>(null);
   // Échantillon de champions affiché pendant le tirage du remplaçant.
   const [subEntries, setSubEntries] = useState<WheelEntry[]>([]);
@@ -1611,14 +1963,13 @@ function ChampionWheel({
           </div>
           <h1>La roue</h1>
           <p>
-            Compose ta liste avec des champions ou du texte libre, règle les chances de chacun, puis
-            laisse la roue décider.
+            Que le chance soit avec toi !
           </p>
         </div>
       </header>
 
       <div className="wheel-layout">
-        <aside className="wheel-panel">
+        <aside className="wheel-panel" hidden={listHidden}>
           <span className="rules-index">02</span>
           <div>
             <div className="eyebrow">TA LISTE</div>
@@ -1781,9 +2132,36 @@ function ChampionWheel({
 
         <div className="wheel-stage">
           {/* Un seul carrousel : il sert à la roue, et le temps d'un tirage au champion remplaçant. */}
+          <div className="wheel-stage-bar">
+            <button
+              className="wheel-link wheel-list-toggle"
+              onClick={() => setListHidden((hidden) => !hidden)}
+              aria-expanded={!listHidden}
+            >
+              {listHidden ? "Afficher les paramètres" : "Masquer les paramètres"}
+            </button>
+            <div className="wheel-modes wheel-style-toggle" role="group" aria-label="Affichage du tirage">
+              {(
+                [
+                  ["carousel", "Carrousel"],
+                  ["wheel", "Roue"],
+                ] as const
+              ).map(([value, text]) => (
+                <button
+                  key={value}
+                  className={wheelStyle === value ? "active" : ""}
+                  aria-pressed={wheelStyle === value}
+                  disabled={spinning || subSpinning}
+                  onClick={() => setWheelStyle(value)}
+                >
+                  {text}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="wheel-carousel-anchor" ref={carouselRef}>
             {carouselMode === "substitute" ? (
-              <WheelCarousel
+              <Spinner
                 entries={subEntries}
                 spinning={subSpinning}
                 rest={subRest}
@@ -1794,7 +2172,7 @@ function ChampionWheel({
                 emptyLabel=""
               />
             ) : (
-              <WheelCarousel
+              <Spinner
                 entries={entries}
                 spinning={spinning}
                 rest={rest}
