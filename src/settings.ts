@@ -41,6 +41,8 @@ export let MVP_WHEEL_SPINS = 2;
 export let STREAK_FOR_REWARD = 3;
 // Chance (en %) de trouver un objet après une victoire. Une victoire MVP ou ACE en donne toujours un.
 export let ITEM_DROP_PERCENT = 25;
+// Chance (en %) de trouver un objet après une défaite.
+export let DEFEAT_ITEM_DROP_PERCENT = 10;
 // Chance (en %) qu'un champion capturé (roue ou série de victoires) soit shiny.
 export let SHINY_PERCENT = 1;
 
@@ -67,6 +69,7 @@ const SPECS: Record<string, Spec> = {
   mvp_wheel_spins: { min: 1, max: 10, integer: true, set: (v) => (MVP_WHEEL_SPINS = v) },
   streak_for_reward: { min: 1, max: 50, integer: true, set: (v) => (STREAK_FOR_REWARD = v) },
   item_drop_percent: { min: 0, max: 100, integer: false, set: (v) => (ITEM_DROP_PERCENT = v) },
+  defeat_item_drop_percent: { min: 0, max: 100, integer: false, set: (v) => (DEFEAT_ITEM_DROP_PERCENT = v) },
   shiny_percent: { min: 0, max: 100, integer: false, set: (v) => (SHINY_PERCENT = v) },
 };
 

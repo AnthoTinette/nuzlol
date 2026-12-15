@@ -122,6 +122,7 @@ insert into public.game_settings (key, value, description) values
   ('mvp_wheel_spins',    2,    'Lancers de roue après une victoire MVP (entier, 1 à 10).'),
   ('streak_for_reward',  3,    'Victoires d''affilée pour gagner un champion aléatoire (entier, 1 à 50).'),
   ('item_drop_percent',  25,   'Chance de trouver un objet après une victoire, en % ; une victoire MVP ou ACE en donne toujours un (0 à 100).'),
+  ('defeat_item_drop_percent', 10, 'Chance de trouver un objet après une défaite, en % (0 à 100).'),
   ('shiny_percent',      1,    'Chance qu''un champion capturé (roue ou série de victoires) soit shiny, en % (0 à 100).')
 on conflict (key) do nothing;
 
@@ -182,5 +183,6 @@ insert into public.game_items (id, name, icon, description, effect, amount, weig
   ('superball',          'Super Ball',            '🔵', 'Prochaine partie : +10 % de capture sur la roue, victoire ou défaite.',                     'capture', 10,   10, 4),
   ('masterball',         'Master Ball',           '🟣', 'Prochaine partie : +30 % de capture sur la roue, victoire ou défaite.',                     'capture', 30,   4,  5),
   ('overmegabrokenball', 'Over Mega Broken Ball', '🌈', 'Prochaine partie : 100 % de capture, la roue ne peut plus tomber sur « Dans le cul ».', 'capture', null, 1,  6),
-  ('shinypotion',        'Potion chromatique',    '🌟', 'Prochain champion obtenu (roue ou série de victoires) : +20 % de chance d''être shiny.',     'shiny',   20,   5,  7)
+  ('shinypotion',        'Potion chromatique',    '🌟', 'Prochain champion obtenu (roue ou série de victoires) : +20 % de chance d''être shiny.',     'shiny',   20,   5,  7),
+  ('tibbers',            'Tibbers',               '🧸', 'Ennui −2 : un câlin à l''ourson et le champion reprend goût à l''aventure.',                 'boredom', 2,    25, 8)
 on conflict (id) do nothing;

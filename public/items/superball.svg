@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Blue Ball : sphère de capture hextech bleue, façon icône d'objet de League of Legends. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="75%">
+      <stop offset="0" stop-color="#1f5aa8"/>
+      <stop offset="0.45" stop-color="#0b2448"/>
+      <stop offset="1" stop-color="#03070f"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#5fc8ff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#5fc8ff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="top" cx="35%" cy="25%" r="85%">
+      <stop offset="0" stop-color="#bfe6ff"/>
+      <stop offset="0.25" stop-color="#4aa3ff"/>
+      <stop offset="0.65" stop-color="#1546a8"/>
+      <stop offset="1" stop-color="#061a47"/>
+    </radialGradient>
+    <radialGradient id="bottom" cx="38%" cy="20%" r="90%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#d9dee7"/>
+      <stop offset="0.8" stop-color="#7d8798"/>
+      <stop offset="1" stop-color="#2c3340"/>
+    </radialGradient>
+    <linearGradient id="band" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c89b3c"/>
+      <stop offset="0.18" stop-color="#2a2f38"/>
+      <stop offset="0.5" stop-color="#0d1015"/>
+      <stop offset="0.82" stop-color="#2a2f38"/>
+      <stop offset="1" stop-color="#8a6a2a"/>
+    </linearGradient>
+    <radialGradient id="gold" cx="40%" cy="35%" r="70%">
+      <stop offset="0" stop-color="#fff1c4"/>
+      <stop offset="0.4" stop-color="#d9ae55"/>
+      <stop offset="1" stop-color="#6b4c14"/>
+    </radialGradient>
+    <radialGradient id="gem" cx="40%" cy="35%" r="70%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.35" stop-color="#8ee6ff"/>
+      <stop offset="1" stop-color="#0a6fb0"/>
+    </radialGradient>
+    <radialGradient id="vignette" cx="50%" cy="50%" r="72%">
+      <stop offset="0.6" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.75"/>
+    </radialGradient>
+    <filter id="blur6"><feGaussianBlur stdDeviation="6"/></filter>
+    <filter id="blur2"><feGaussianBlur stdDeviation="2"/></filter>
+    <filter id="blur1"><feGaussianBlur stdDeviation="1"/></filter>
+    <clipPath id="sphere"><circle cx="64" cy="62" r="40"/></clipPath>
+  </defs>
+
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <circle cx="64" cy="62" r="58" fill="url(#aura)"/>
+  <g fill="#9fe0ff" opacity="0.7">
+    <circle cx="20" cy="26" r="1.2"/><circle cx="106" cy="20" r="1"/><circle cx="112" cy="88" r="1.4"/>
+    <circle cx="14" cy="96" r="1"/><circle cx="98" cy="110" r="0.8"/>
+  </g>
+  <ellipse cx="64" cy="108" rx="34" ry="7" fill="#000" opacity="0.6" filter="url(#blur2)"/>
+
+  <g clip-path="url(#sphere)">
+    <rect x="0" y="0" width="128" height="62" fill="url(#top)"/>
+    <rect x="0" y="62" width="128" height="66" fill="url(#bottom)"/>
+    <!-- Bande centrale en métal sombre, filets dorés. -->
+    <rect x="0" y="56" width="128" height="12" fill="url(#band)"/>
+    <!-- Lueur hextech sur l'arête de la bande. -->
+    <rect x="0" y="55" width="128" height="2" fill="#7fdcff" opacity="0.5" filter="url(#blur1)"/>
+    <!-- Ombre propre de la sphère (côté droit) et reflet de l'environnement (bas). -->
+    <circle cx="82" cy="78" r="44" fill="#000" opacity="0.28" filter="url(#blur6)"/>
+    <ellipse cx="64" cy="100" rx="26" ry="5" fill="#7fc6ff" opacity="0.25" filter="url(#blur2)"/>
+    <!-- Reflet spéculaire. -->
+    <ellipse cx="47" cy="38" rx="14" ry="8" fill="#fff" opacity="0.55" transform="rotate(-35 47 38)" filter="url(#blur2)"/>
+    <ellipse cx="44" cy="36" rx="5" ry="2.6" fill="#fff" opacity="0.9" transform="rotate(-35 44 36)"/>
+  </g>
+  <!-- Liseré de lumière (rim light) et contour sombre. -->
+  <circle cx="64" cy="62" r="40" fill="none" stroke="#0a0f18" stroke-width="2.5"/>
+  <path d="M30 44 A 40 40 0 0 1 82 25" fill="none" stroke="#c8ecff" stroke-width="1.5" opacity="0.6"/>
+
+  <!-- Bouton : anneau doré et gemme lumineuse. -->
+  <circle cx="64" cy="62" r="14" fill="#0b0e13"/>
+  <circle cx="64" cy="62" r="11.5" fill="url(#gold)"/>
+  <circle cx="64" cy="62" r="11.5" fill="none" stroke="#3b2a0c" stroke-width="1"/>
+  <circle cx="64" cy="62" r="10" fill="#7fdcff" opacity="0.7" filter="url(#blur2)"/>
+  <circle cx="64" cy="62" r="7" fill="url(#gem)"/>
+  <circle cx="61.5" cy="59.5" r="2" fill="#fff" opacity="0.9"/>
+
+  <rect width="128" height="128" fill="url(#vignette)"/>
+</svg>

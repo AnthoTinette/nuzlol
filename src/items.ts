@@ -55,6 +55,15 @@ export let ITEMS: ItemDef[] = [
     weight: 30,
   },
   {
+    id: "tibbers",
+    name: "Tibbers",
+    icon: "🧸",
+    description: "Ennui −2 : un câlin à l'ourson et le champion reprend goût à l'aventure.",
+    effect: "boredom",
+    amount: 2,
+    weight: 25,
+  },
+  {
     id: "elixir",
     name: "Élixir de vigueur",
     icon: "⚗️",

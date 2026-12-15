@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Coco : une montagne de poudre blanche sur un miroir à cadre doré (style Piltover). -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="80%">
+      <stop offset="0" stop-color="#3b3226"/>
+      <stop offset="0.5" stop-color="#16120d"/>
+      <stop offset="1" stop-color="#050403"/>
+    </radialGradient>
+    <radialGradient id="light" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#fff4d8" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#fff4d8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff1c4"/>
+      <stop offset="0.3" stop-color="#c89b3c"/>
+      <stop offset="0.6" stop-color="#6b4c14"/>
+      <stop offset="1" stop-color="#d9ae55"/>
+    </linearGradient>
+    <linearGradient id="mirror" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8d9aac"/>
+      <stop offset="0.45" stop-color="#2a3240"/>
+      <stop offset="1" stop-color="#11151c"/>
+    </linearGradient>
+    <radialGradient id="powder" cx="38%" cy="30%" r="80%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#f2f3f5"/>
+      <stop offset="0.8" stop-color="#bfc4cc"/>
+      <stop offset="1" stop-color="#7d838d"/>
+    </radialGradient>
+    <radialGradient id="vignette" cx="50%" cy="50%" r="72%">
+      <stop offset="0.6" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.75"/>
+    </radialGradient>
+    <filter id="blur4"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="blur2"><feGaussianBlur stdDeviation="2"/></filter>
+    <filter id="blur1"><feGaussianBlur stdDeviation="0.8"/></filter>
+    <!-- Texture granuleuse de la poudre. -->
+    <filter id="grain" x="0" y="0" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="2.4" numOctaves="1" seed="4"/>
+      <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 -1.4 1.1"/>
+      <feComposite in2="SourceGraphic" operator="in"/>
+    </filter>
+    <clipPath id="pile">
+      <path d="M18 92 C 24 86, 28 80, 34 76 C 38 73, 39 68, 44 63 C 48 58, 49 51, 55 47
+               C 59 44.5, 65 44.5, 69 48 C 73 52, 74 57, 79 61 C 84 65, 86 71, 91 75
+               C 96 79, 102 85, 106 92 C 88 100.5, 36 100.5, 18 92 Z"/>
+    </clipPath>
+  </defs>
+
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <ellipse cx="62" cy="54" rx="60" ry="46" fill="url(#light)"/>
+
+  <!-- Miroir posé à plat, cadre doré ciselé. -->
+  <ellipse cx="62" cy="96" rx="58" ry="20" fill="#000" opacity="0.55" filter="url(#blur4)"/>
+  <ellipse cx="62" cy="92" rx="56" ry="18" fill="url(#rim)"/>
+  <ellipse cx="62" cy="92" rx="56" ry="18" fill="none" stroke="#3b2a0c" stroke-width="1.2"/>
+  <ellipse cx="62" cy="91" rx="50" ry="15" fill="url(#mirror)"/>
+  <ellipse cx="62" cy="91" rx="50" ry="15" fill="none" stroke="#2b1f08" stroke-width="1"/>
+  <g fill="#fff1c4" opacity="0.85">
+    <circle cx="10" cy="92" r="1.4"/><circle cx="114" cy="92" r="1.4"/><circle cx="62" cy="109.6" r="1.4"/>
+  </g>
+  <ellipse cx="38" cy="86" rx="16" ry="3.4" fill="#fff" opacity="0.18" filter="url(#blur1)"/>
+
+  <!-- Reflet du tas dans le miroir. -->
+  <ellipse cx="62" cy="96" rx="40" ry="5" fill="#dfe6ef" opacity="0.18" filter="url(#blur2)"/>
+
+  <!-- Le tas de poudre : volume, ombre propre et grain. -->
+  <g clip-path="url(#pile)">
+    <rect x="0" y="40" width="128" height="70" fill="url(#powder)"/>
+    <path d="M69 48 C 73 52, 74 57, 79 61 C 84 65, 86 71, 91 75 C 96 79, 102 85, 106 92 L 106 100 L 74 100 C 80 82, 78 64, 69 48 Z"
+          fill="#5d6470" opacity="0.35" filter="url(#blur2)"/>
+    <rect x="0" y="40" width="128" height="70" fill="#fff" filter="url(#grain)" opacity="0.18"/>
+    <path d="M55 50 C 50 58, 46 66, 40 74" fill="none" stroke="#fff" stroke-width="3" opacity="0.8" filter="url(#blur1)"/>
+  </g>
+  <!-- Ombre de contact du tas sur le miroir. -->
+  <ellipse cx="62" cy="95.5" rx="42" ry="3" fill="#000" opacity="0.35" filter="url(#blur1)"/>
+
+  <!-- Deux traits tracés à côté, et une carte dorée. -->
+  <g transform="rotate(-10 100 104)">
+    <rect x="86" y="100" width="22" height="2.6" rx="1.3" fill="#f4f6f9"/>
+    <rect x="88" y="105" width="18" height="2.2" rx="1.1" fill="#e9ecf1"/>
+  </g>
+  <g transform="rotate(14 30 104)">
+    <rect x="14" y="98" width="30" height="16" rx="2" fill="url(#rim)" stroke="#3b2a0c" stroke-width="0.8"/>
+    <rect x="17" y="101" width="10" height="7" rx="1" fill="#2a2010" opacity="0.6"/>
+  </g>
+
+  <!-- Poudre en suspension dans la lumière. -->
+  <g fill="#fff" opacity="0.8">
+    <circle cx="30" cy="70" r="0.8"/><circle cx="96" cy="64" r="0.7"/><circle cx="84" cy="40" r="0.6"/>
+    <circle cx="40" cy="48" r="0.6"/><circle cx="104" cy="78" r="0.8"/>
+  </g>
+
+  <rect width="128" height="128" fill="url(#vignette)"/>
+</svg>

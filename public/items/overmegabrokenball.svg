@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- OMG Ball : sphère de capture arc-en-ciel, aura prismatique et éclats. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="75%">
+      <stop offset="0" stop-color="#3a2a5e"/>
+      <stop offset="0.5" stop-color="#120d24"/>
+      <stop offset="1" stop-color="#04030a"/>
+    </radialGradient>
+    <linearGradient id="prism" gradientUnits="userSpaceOnUse" x1="24" y1="30" x2="104" y2="50">
+      <stop offset="0" stop-color="#ff5a7a"/>
+      <stop offset="0.2" stop-color="#ffb347"/>
+      <stop offset="0.4" stop-color="#ffe66b"/>
+      <stop offset="0.6" stop-color="#4be3a0"/>
+      <stop offset="0.8" stop-color="#4aa8ff"/>
+      <stop offset="1" stop-color="#b56cff"/>
+    </linearGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Volume posé sur l'arc-en-ciel : clair en haut à gauche, sombre sur les bords. -->
+    <radialGradient id="shade" cx="35%" cy="25%" r="85%">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.65"/>
+      <stop offset="0.3" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="0.75" stop-color="#000" stop-opacity="0.2"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.7"/>
+    </radialGradient>
+    <radialGradient id="bottom" cx="38%" cy="20%" r="90%">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#e9e4f4"/>
+      <stop offset="0.8" stop-color="#8c86a0"/>
+      <stop offset="1" stop-color="#2f2b40"/>
+    </radialGradient>
+    <linearGradient id="band" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#c89b3c"/>
+      <stop offset="0.18" stop-color="#2a2633"/>
+      <stop offset="0.5" stop-color="#0e0b14"/>
+      <stop offset="0.82" stop-color="#2a2633"/>
+      <stop offset="1" stop-color="#8a6a2a"/>
+    </linearGradient>
+    <radialGradient id="gold" cx="40%" cy="35%" r="70%">
+      <stop offset="0" stop-color="#fff1c4"/>
+      <stop offset="0.4" stop-color="#d9ae55"/>
+      <stop offset="1" stop-color="#6b4c14"/>
+    </radialGradient>
+    <radialGradient id="vignette" cx="50%" cy="50%" r="72%">
+      <stop offset="0.6" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.7"/>
+    </radialGradient>
+    <filter id="blur8"><feGaussianBlur stdDeviation="8"/></filter>
+    <filter id="blur6"><feGaussianBlur stdDeviation="6"/></filter>
+    <filter id="blur2"><feGaussianBlur stdDeviation="2"/></filter>
+    <filter id="blur1"><feGaussianBlur stdDeviation="1"/></filter>
+    <clipPath id="sphere"><circle cx="64" cy="62" r="40"/></clipPath>
+  </defs>
+
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <!-- Aura arc-en-ciel autour de la sphère. -->
+  <circle cx="64" cy="62" r="50" fill="none" stroke="url(#prism)" stroke-width="14" opacity="0.55" filter="url(#blur8)"/>
+  <circle cx="64" cy="62" r="56" fill="url(#aura)"/>
+  <ellipse cx="64" cy="108" rx="34" ry="7" fill="#000" opacity="0.6" filter="url(#blur2)"/>
+
+  <g clip-path="url(#sphere)">
+    <rect x="0" y="0" width="128" height="62" fill="url(#prism)"/>
+    <rect x="0" y="0" width="128" height="62" fill="url(#shade)"/>
+    <rect x="0" y="62" width="128" height="66" fill="url(#bottom)"/>
+    <!-- Reflet irisé sur la moitié blanche. -->
+    <ellipse cx="64" cy="96" rx="30" ry="9" fill="url(#prism)" opacity="0.35" filter="url(#blur2)"/>
+    <rect x="0" y="56" width="128" height="12" fill="url(#band)"/>
+    <rect x="0" y="55" width="128" height="2" fill="#fff" opacity="0.45" filter="url(#blur1)"/>
+    <circle cx="82" cy="78" r="44" fill="#000" opacity="0.22" filter="url(#blur6)"/>
+    <ellipse cx="47" cy="38" rx="14" ry="8" fill="#fff" opacity="0.6" transform="rotate(-35 47 38)" filter="url(#blur2)"/>
+    <ellipse cx="44" cy="36" rx="5" ry="2.6" fill="#fff" transform="rotate(-35 44 36)"/>
+  </g>
+  <circle cx="64" cy="62" r="40" fill="none" stroke="#0b0710" stroke-width="2.5"/>
+  <path d="M30 44 A 40 40 0 0 1 82 25" fill="none" stroke="#fff" stroke-width="1.5" opacity="0.55"/>
+
+  <circle cx="64" cy="62" r="14" fill="#0b0910"/>
+  <circle cx="64" cy="62" r="11.5" fill="url(#gold)"/>
+  <circle cx="64" cy="62" r="11.5" fill="none" stroke="#3b2a0c" stroke-width="1"/>
+  <circle cx="64" cy="62" r="10" fill="#fff" opacity="0.6" filter="url(#blur2)"/>
+  <circle cx="64" cy="62" r="7" fill="url(#prism)"/>
+  <circle cx="61.5" cy="59.5" r="2" fill="#fff"/>
+
+  <!-- Éclats en étoile, avec leur halo. -->
+  <g>
+    <circle cx="104" cy="22" r="7" fill="#ffe66b" opacity="0.5" filter="url(#blur2)"/>
+    <path d="M104 12 L106 20 L114 22 L106 24 L104 32 L102 24 L94 22 L102 20 Z" fill="#fff8d6"/>
+    <circle cx="22" cy="96" r="5" fill="#7fd8ff" opacity="0.5" filter="url(#blur2)"/>
+    <path d="M22 89 L23.5 94.5 L29 96 L23.5 97.5 L22 103 L20.5 97.5 L15 96 L20.5 94.5 Z" fill="#e6f8ff"/>
+    <path d="M20 22 L21 25 L24 26 L21 27 L20 30 L19 27 L16 26 L19 25 Z" fill="#ffd1f0"/>
+  </g>
+
+  <rect width="128" height="128" fill="url(#vignette)"/>
+</svg>

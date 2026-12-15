@@ -101,7 +101,7 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
       winStreak: 2, // une victoire de plus déclenche le tirage de récompense
       streakReward: false,
       // sac d'objets de la run
-      items: { potion: 2, remedy: 1, elixir: 1, superball: 1, masterball: 1, overmegabrokenball: 1, shinypotion: 1 },
+      items: { potion: 2, remedy: 1, tibbers: 1, elixir: 1, superball: 1, masterball: 1, overmegabrokenball: 1, shinypotion: 1 },
     },
     history: [
       {

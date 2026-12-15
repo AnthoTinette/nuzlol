@@ -16,6 +16,8 @@
   --shadow-rgb: 22 28 27;
   --red: #a43c31;
   --line: rgb(var(--ink-rgb) / 0.14);
+  /* Séparation entre deux entrées de la roue et du carrousel : liseré doré façon LoL. */
+  --wheel-separator: #c8aa6e;
 }
 
 /* Thème sombre : mêmes variables, valeurs inversées. Activé par data-theme="dark" sur <html>. */
@@ -338,101 +340,576 @@ main {
   border-top: 4px solid #f2c14e;
 }
 
-/* Sac d'objets de la run (onglet Inventaire). */
+/* Sac d'objets de la run (onglet Inventaire) : panneau papier à bord net, comme le reste de
+   l'app. Chaque sorte d'objet a sa couleur (--item-accent) : balls en rouge, potions en vert
+   d'eau, potion shiny irisée. */
 .item-bag {
+  --bag-teal: #5fa8a0;
   margin: -12px 0 32px;
-  padding: 14px 18px;
   border: 1px solid var(--ink);
-  border-left: 4px solid #5fa8a0;
+  background: var(--surface);
+  box-shadow: 0 4px 4px rgb(var(--shadow-rgb) / 0.18);
 }
 
-.item-bag > header {
+.item-bag-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background 160ms ease,
+    border-color 260ms ease;
+}
+
+.item-bag-head:hover {
+  background: rgb(var(--ink-rgb) / 0.03);
+}
+
+/* Le titre est le bouton du repli (clavier) ; un clic ailleurs sur l'en-tête fait pareil. */
+.item-bag-title {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.item-bag-title:focus-visible {
+  outline: 2px solid var(--red);
+  outline-offset: 4px;
+}
+
+/* Chevron : vers le bas quand le sac est ouvert, vers la droite quand il est fermé. */
+.item-bag-chevron {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  margin: 0 4px 4px 0;
+  border-right: 2px solid var(--ink);
+  border-bottom: 2px solid var(--ink);
+  transform: rotate(45deg);
+  transition: transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.item-bag.closed .item-bag-chevron {
+  margin: 0 6px 0 0;
+  transform: rotate(-45deg);
+}
+
+.item-bag.closed .item-bag-head {
+  border-bottom-color: transparent;
+}
+
+/* Contenu repliable : la hauteur passe de 1fr à 0fr (animée), puis il devient invisible. */
+.item-bag-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s;
+}
+
+.item-bag-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Sac ouvert : une fois dépliée (après 300 ms), rien n'est rogné, pour que les bulles des objets
+   puissent déborder. */
+.item-bag:not(.closed) .item-bag-inner {
+  animation: item-bag-unclip 0s 300ms forwards;
+}
+
+@keyframes item-bag-unclip {
+  to {
+    overflow: visible;
+  }
+}
+
+.item-bag.closed .item-bag-body {
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    visibility 0s 300ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item-bag-body,
+  .item-bag.closed .item-bag-body,
+  .item-bag-chevron {
+    transition: none;
+  }
+}
+
+.item-bag-title .eyebrow {
+  font-size: 10px;
+}
+
+.item-bag-title strong {
+  display: block;
+  margin-top: 3px;
+  font-family: "Manrope", sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+}
+
+.item-bag-badge {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.item-bag-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 0 auto; /* calé à droite, juste avant le chevron */
+  padding: 0;
+  list-style: none;
+}
+
+.item-bag-rules li {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--muted-strong);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* Objets activés : bandeau sur toutes les pages, collé sous l'en-tête (qui reste en haut de
+   l'écran), une ligne par effet en cours. */
+.active-strip {
+  position: sticky;
+  top: 82px;
+  z-index: 19;
+  display: grid;
+  gap: 6px;
+  padding: 8px clamp(24px, 5vw, 80px);
+  border-bottom: 1px solid var(--line);
+  background: rgb(var(--paper-rgb) / 0.86);
+  backdrop-filter: blur(14px);
+  animation: fade-in 220ms ease both;
+}
+
+.active-strip .item-active {
+  padding: 6px 12px;
+}
+
+.item-active-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.item-active-link {
+  flex: none;
+  padding: 6px 10px;
+  border: 1px solid var(--item-accent);
+  background: transparent;
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background 160ms ease,
+    color 160ms ease;
+}
+
+.item-active-link:hover {
+  background: var(--item-accent);
+  color: white;
+}
+
+@media (max-width: 600px) {
+  .active-strip {
+    top: 70px;
+    padding: 8px 12px;
+  }
+}
+
+/* Sur petit écran, l'en-tête ne reste pas en haut : le bandeau non plus. */
+@media (max-width: 700px) {
+  .active-strip {
+    position: relative;
+    top: 0;
+  }
+
+  .item-active {
+    flex-wrap: wrap;
+  }
+}
+
+.item-active {
+  --item-accent: var(--red);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--item-accent);
+  border-left-width: 4px;
+  background: color-mix(in srgb, var(--item-accent) 9%, var(--surface));
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.item-active.shiny {
+  --item-accent: #b06fc4;
+  background:
+    linear-gradient(
+      100deg,
+      rgba(255, 230, 128, 0.22),
+      rgba(158, 240, 255, 0.22),
+      rgba(247, 168, 255, 0.22)
+    ),
+    var(--surface);
+}
+
+.item-active.potion {
+  --item-accent: var(--bag-teal);
+}
+
+.item-active-icon {
+  flex: none;
+  font-size: 22px;
+  animation: item-active-float 2.4s ease-in-out infinite;
+}
+
+.item-active small {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 2px 6px;
+  background: var(--item-accent);
+  color: white;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+
+@keyframes item-active-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+/* Balls et potions côte à côte quand la place le permet. */
+.item-bag-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 20px 28px;
+  padding: 18px 20px 20px;
+}
+
+.item-bag-group h3 {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 12px;
-  margin-bottom: 10px;
-}
-
-.item-bag > header strong {
-  font-size: 14px;
-}
-
-.item-bag > header span,
-.item-bag-empty {
-  margin: 0;
-  opacity: 0.7;
+  gap: 4px 8px;
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
   font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
 }
 
-.item-bag ul {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+.item-bag-group h3 em {
+  min-width: 20px;
+  padding: 1px 6px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 10px;
+  font-style: normal;
+  letter-spacing: 0;
+  text-align: center;
+}
+
+.item-bag-group h3 span {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.item-bag-group ul {
+  display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.item-bag li {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  border: 1px solid rgb(var(--shadow-rgb) / 0.18);
-  border-radius: 8px;
-  background: rgba(95, 168, 160, 0.08);
+/* Une case par objet, comme un emplacement de la boutique de League of Legends : l'illustration
+   carrée remplit la case, cadre doré, quantité en pastille. Au survol, le cadre s'éclaire et
+   s'entoure d'une lueur à la couleur de la sorte d'objet (--item-accent). */
+.item-tile {
+  --item-accent: var(--bag-teal);
+  --lol-gold: #785a28;
+  --lol-gold-light: #c8aa6e;
+  position: relative;
+  display: block;
+  width: 76px;
+  height: 76px;
+  padding: 0;
+  border: 2px solid var(--lol-gold);
+  background: #010a13;
+  color: inherit;
+  cursor: pointer;
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 0.6),
+    0 2px 6px rgb(var(--shadow-rgb) / 0.25);
+  transition:
+    border-color 160ms ease,
+    transform 160ms ease,
+    box-shadow 160ms ease;
 }
 
-.item-bag li > div {
-  flex: 1;
-  min-width: 0;
+.item-tile.ball {
+  --item-accent: #e0564a;
 }
 
-.item-bag li strong {
-  font-size: 13px;
+.item-tile.shiny {
+  --item-accent: #d88cf0;
 }
 
-.item-bag li strong em {
-  font-style: normal;
-  opacity: 0.65;
+.item-tile:hover,
+.item-tile:focus-visible,
+.item-tile.selected {
+  z-index: 5;
+  border-color: var(--lol-gold-light);
+  transform: translateY(-2px);
+  box-shadow:
+    inset 0 0 0 1px rgb(0 0 0 / 0.6),
+    0 0 0 1px color-mix(in srgb, var(--item-accent) 70%, transparent),
+    0 0 16px color-mix(in srgb, var(--item-accent) 55%, transparent),
+    0 8px 18px rgb(var(--shadow-rgb) / 0.2);
+  outline: none;
 }
 
-.item-bag li p {
-  margin: 2px 0 0;
-  font-size: 12px;
-  line-height: 1.4;
-  opacity: 0.75;
+.item-tile:active:not(.unusable) {
+  transform: translateY(0) scale(0.96);
 }
 
-.item-bag li .primary-button {
-  flex: none;
-  padding: 8px 14px;
+/* Inutilisable pour l'instant : image ternie, mais la bulle reste lisible au survol. */
+.item-tile.unusable {
+  cursor: not-allowed;
 }
 
-.item-icon {
-  flex: none;
+.item-tile.unusable .item-img {
+  filter: grayscale(0.9) brightness(0.6);
+}
+
+/* Quantité, en bas à droite comme dans l'inventaire de LoL. */
+.item-tile-count {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  min-width: 20px;
+  padding: 1px 4px;
+  border: 1px solid var(--lol-gold);
+  background: #010a13;
+  color: #f0e6d2;
+  font-size: 10px;
+  font-weight: 800;
+  text-align: center;
+}
+
+/* Illustration d'un objet (public/items) : carrée, elle s'éclaire quand on survole sa case. */
+.item-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+  pointer-events: none;
+  transition:
+    filter 200ms ease,
+    opacity 200ms ease;
+}
+
+.item-tile:not(.unusable):hover .item-img,
+.item-tile:not(.unusable):focus-visible .item-img,
+.item-tile:not(.unusable).selected .item-img {
+  filter: brightness(1.15) saturate(1.1);
+}
+
+/* Petites illustrations (bandeau « actif », titre de la fenêtre) : même cadre doré. */
+.item-active-icon .item-img,
+.item-modal .eyebrow .item-img {
+  border: 1px solid #785a28;
+}
+
+.item-modal .eyebrow .item-img {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+}
+
+.item-active-icon .item-img {
+  width: 34px;
+  height: 34px;
+}
+
+/* Bulle au-dessus de la case : nom, description et action. */
+.item-tip {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 50%;
+  z-index: 10;
   display: grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: rgba(95, 168, 160, 0.2);
-  font-size: 22px;
+  gap: 4px;
+  width: max-content;
+  max-width: 240px;
+  padding: 10px 12px;
+  border: 1px solid var(--ink);
+  border-top: 3px solid var(--item-accent);
+  background: var(--surface);
+  box-shadow: 0 10px 24px rgb(var(--shadow-rgb) / 0.22);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity 140ms ease,
+    transform 140ms ease;
+}
+
+/* Petite pointe sous la bulle. */
+.item-tip::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  border-right: 1px solid var(--ink);
+  border-bottom: 1px solid var(--ink);
+  background: var(--surface);
+  transform: translate(-50%, -5px) rotate(45deg);
+}
+
+.item-tile:hover .item-tip,
+.item-tile:focus-visible .item-tip,
+.item-tile.selected .item-tip {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* Premier objet d'une partie : bulle calée à gauche pour ne pas sortir de l'écran. */
+.item-bag-group li:first-child .item-tip {
+  left: 0;
+  transform: translateY(4px);
+}
+
+.item-bag-group li:first-child .item-tile:hover .item-tip,
+.item-bag-group li:first-child .item-tile:focus-visible .item-tip,
+.item-bag-group li:first-child .item-tile.selected .item-tip {
+  transform: none;
+}
+
+.item-bag-group li:first-child .item-tip::after {
+  left: 38px;
+}
+
+.item-tip strong {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.item-tip span {
+  color: var(--muted-strong);
+}
+
+.item-tip em {
+  margin-top: 2px;
+  color: var(--item-accent);
+  font-size: 10px;
+  font-style: normal;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.item-tile.unusable .item-tip em {
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+.item-bag-empty {
+  margin: 0;
+  padding: 22px 20px;
+  color: var(--muted-strong);
+  font-size: 13px;
+  text-align: center;
 }
 
 .item-bag-notice {
-  margin: 10px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bag-teal) 12%, var(--surface));
   font-size: 13px;
   font-weight: 600;
+  animation: fade-in 220ms ease both;
 }
 
-.item-bag-active {
-  margin: 0 0 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: rgba(95, 168, 160, 0.18);
-  font-size: 13px;
+.item-bag-notice svg {
+  flex: none;
+  color: var(--bag-teal);
+}
+
+@media (max-width: 560px) {
+  .item-bag-head,
+  .item-bag-groups {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .item-tile {
+    width: 68px;
+    height: 68px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item-active-icon {
+    animation: none;
+  }
 }
 
 .item-modal {
@@ -795,12 +1272,58 @@ main {
     linear-gradient(0deg, rgba(10, 13, 12, 0.95), rgba(10, 13, 12, 0.06) 65%);
 }
 
-/* Shiny : couleurs décalées comme un Pokémon shiny, reflet qui balaie la carte, liseré irisé et
-   étiquette en haut à droite. */
-.champion-card.shiny > img {
-  filter: hue-rotate(150deg) saturate(1.35) brightness(1.05);
+/* Shiny : couleurs décalées comme un Pokémon shiny, et une carte « holo » de collection :
+   reflet holographique qui ondule, éclat qui balaie la carte, étincelles qui scintillent, cadre
+   arc-en-ciel qui tourne, halo coloré qui respire autour, étiquette irisée en haut à droite. */
+@property --shiny-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
 }
 
+.champion-card.shiny {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.35),
+    0 0 18px rgba(255, 150, 230, 0.45),
+    0 0 42px rgba(120, 210, 255, 0.3);
+  animation: shiny-glow 4s ease-in-out infinite;
+}
+
+.champion-card.shiny > img {
+  filter: brightness(1.04);
+}
+
+/* Reflet holographique : arc-en-ciel en « soft-light », plus une fine trame de feuille métallisée. */
+.shiny-holo {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(
+      115deg,
+      rgba(255, 255, 255, 0) 0 6px,
+      rgba(255, 255, 255, 0.07) 6px 7px
+    ),
+    linear-gradient(
+      125deg,
+      #ff8ad8 0%,
+      #ffe680 18%,
+      #7dffcf 36%,
+      #7fd4ff 54%,
+      #b48cff 72%,
+      #ff8ad8 90%
+    );
+  background-size:
+    auto,
+    300% 300%;
+  /* soft-light : colore sans voiler les ombres (color-dodge éclaircissait tout, image terne). */
+  mix-blend-mode: soft-light;
+  opacity: 0.45;
+  animation: shiny-holo 7s ease-in-out infinite alternate;
+}
+
+/* Éclat blanc qui traverse la carte, puis attend hors champ avant le passage suivant. */
 .shiny-shine {
   position: absolute;
   inset: 0;
@@ -809,9 +1332,9 @@ main {
   background: linear-gradient(
     115deg,
     transparent 30%,
-    rgba(255, 255, 255, 0.05) 42%,
-    rgba(255, 255, 255, 0.45) 50%,
-    rgba(255, 255, 255, 0.05) 58%,
+    rgba(255, 255, 255, 0.08) 42%,
+    rgba(255, 255, 255, 0.6) 50%,
+    rgba(255, 255, 255, 0.08) 58%,
     transparent 70%
   );
   background-size: 250% 100%;
@@ -821,31 +1344,88 @@ main {
   animation: shiny-sweep 3.6s ease-in-out infinite;
 }
 
+/* Étincelles : chacune grandit en tournant, brille, puis disparaît, à son propre rythme. */
+.shiny-sparkles {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.shiny-sparkles i {
+  position: absolute;
+  color: #fff;
+  font-size: var(--sparkle-size, 14px);
+  font-style: normal;
+  line-height: 1;
+  text-shadow:
+    0 0 6px #fff,
+    0 0 12px rgba(255, 190, 245, 0.95),
+    0 0 22px rgba(130, 215, 255, 0.8);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0);
+  animation: shiny-twinkle 3.2s ease-in-out var(--sparkle-delay, 0s) infinite;
+}
+
+/* Cadre arc-en-ciel qui tourne autour de la carte (dégradé conique masqué en bordure). */
+.shiny-frame {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  padding: 3px;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--shiny-angle),
+    #ffe680,
+    #ff8ad8,
+    #b48cff,
+    #7fd4ff,
+    #7dffcf,
+    #ffe680
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  animation: shiny-spin 4s linear infinite;
+}
+
 .champion-card.shiny::after {
-  box-shadow:
-    inset 0 0 0 3px rgba(255, 255, 255, 0.55),
-    inset 0 0 28px rgba(140, 220, 255, 0.45);
+  box-shadow: inset 0 0 30px rgba(160, 225, 255, 0.45);
 }
 
 .shiny-tag {
   position: absolute;
-  z-index: 4;
+  z-index: 6;
   top: 22px;
   right: 22px;
   padding: 6px 10px;
   background: linear-gradient(120deg, #ffe680, #9ef0ff, #f7a8ff, #ffe680);
   background-size: 300% 100%;
-  color: var(--ink);
+  /* Fond pastel clair dans les deux thèmes : texte toujours foncé. */
+  color: #1a1420;
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.16em;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.25),
+    0 0 14px rgba(255, 200, 245, 0.8);
   animation: shiny-tag 4s linear infinite;
 }
 
 .compact .shiny-tag {
   top: 14px;
   right: 14px;
+}
+
+/* Révélation sur la roue et la série de victoires : la carte surgit dans un éclair de lumière. */
+.wheel-modal .champion-card.shiny {
+  animation:
+    shiny-reveal 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) both,
+    shiny-glow 4s ease-in-out 1.1s infinite;
 }
 
 .shiny-announce {
@@ -858,7 +1438,6 @@ main {
   text-align: center;
 }
 
-/* Le reflet traverse toute la carte, puis attend hors champ avant le passage suivant. */
 @keyframes shiny-sweep {
   0% {
     background-position: 120% 0;
@@ -869,6 +1448,75 @@ main {
   }
 }
 
+@keyframes shiny-holo {
+  from {
+    background-position:
+      0 0,
+      0% 50%;
+  }
+  to {
+    background-position:
+      0 0,
+      100% 50%;
+  }
+}
+
+@keyframes shiny-twinkle {
+  0%,
+  55%,
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0) rotate(0deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.15) rotate(45deg);
+  }
+  35% {
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(0.8) rotate(90deg);
+  }
+}
+
+@keyframes shiny-spin {
+  to {
+    --shiny-angle: 360deg;
+  }
+}
+
+@keyframes shiny-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.35),
+      0 0 18px rgba(255, 150, 230, 0.45),
+      0 0 42px rgba(120, 210, 255, 0.3);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.55),
+      0 0 26px rgba(120, 210, 255, 0.6),
+      0 0 60px rgba(255, 150, 230, 0.4);
+  }
+}
+
+@keyframes shiny-reveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.85);
+    filter: brightness(4) saturate(0);
+  }
+  35% {
+    opacity: 1;
+    transform: scale(1.05);
+    filter: brightness(2.2) saturate(0.6);
+  }
+  100% {
+    transform: scale(1);
+    filter: none;
+  }
+}
+
 @keyframes shiny-tag {
   to {
     background-position: 300% 0;
@@ -876,9 +1524,19 @@ main {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .champion-card.shiny,
+  .wheel-modal .champion-card.shiny,
+  .shiny-holo,
   .shiny-shine,
+  .shiny-frame,
   .shiny-tag {
     animation: none;
+  }
+
+  .shiny-sparkles i {
+    animation: none;
+    opacity: 0.8;
+    transform: translate(-50%, -50%) scale(0.8);
   }
 }
 
@@ -1911,8 +2569,8 @@ main {
 
 .spin-wheel-edge {
   fill: none;
-  stroke: var(--paper);
-  stroke-width: 1.2;
+  stroke: var(--wheel-separator);
+  stroke-width: 1;
 }
 
 .spin-wheel-label {
@@ -1958,8 +2616,8 @@ main {
 
 .spin-wheel-zoom-edge {
   fill: none;
-  stroke: var(--paper);
-  stroke-width: 1.2;
+  stroke: var(--wheel-separator);
+  stroke-width: 1;
 }
 
 .spin-wheel-percent {
@@ -2013,6 +2671,13 @@ main {
   height: var(--carousel-height);
   overflow: hidden;
   backface-visibility: hidden;
+}
+
+/* Liseré de séparation : ombre de chaque carte qui remplit l'espace jusqu'à la suivante
+   (CAROUSEL_GAP, 3 px). Porté par la carte et non par le fond des bandelettes, sinon il
+   apparaîtrait aussi aux jointures entre bandelettes. */
+.wheel-strip .wheel-tile:not(.won) {
+  box-shadow: 3px 0 0 var(--wheel-separator);
 }
 
 .wheel-strip .wheel-track {
@@ -2251,7 +2916,7 @@ main {
   left: 0;
   z-index: 1;
   width: 2px;
-  background: var(--paper-deep);
+  background: var(--wheel-separator);
 }
 
 /* Part trop étroite : le nom et le pourcentage restent dans l'infobulle. */
@@ -3716,6 +4381,120 @@ body.wheel-result-open #root {
 
 @media (max-width: 600px) {
   .fled-modal {
+    padding: 30px 22px;
+  }
+}
+
+/* Popup « Objet trouvé » en fin de partie. */
+.drop-modal {
+  width: min(100%, 500px);
+  border-top: 4px solid #c8aa6e;
+}
+
+.drop-modal h2 {
+  margin-bottom: 20px;
+}
+
+.drop-list {
+  margin: 0 0 28px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 12px;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+
+.drop-list li {
+  padding: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+  animation: drop-in 420ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+}
+
+.drop-list li:nth-child(2) { animation-delay: 90ms; }
+.drop-list li:nth-child(3) { animation-delay: 180ms; }
+.drop-list li:nth-child(n + 4) { animation-delay: 270ms; }
+
+.drop-art {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  display: grid;
+  place-items: center;
+  font-size: 40px;
+  border: 1px solid #c8aa6e;
+  box-shadow: 0 0 14px rgb(200 170 110 / 0.45);
+}
+
+.drop-shiny .drop-art {
+  border-color: #d9a8ff;
+  box-shadow: 0 0 14px rgb(190 140 255 / 0.55);
+}
+
+.drop-ball .drop-art {
+  border-color: #e0584a;
+  box-shadow: 0 0 14px rgb(224 88 74 / 0.5);
+}
+
+.drop-art img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.drop-art b {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  padding: 1px 6px;
+  background: #c8aa6e;
+  color: #1a1420;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.drop-list strong {
+  font-size: 16px;
+}
+
+.drop-list p {
+  margin: 3px 0 4px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.drop-list em {
+  color: var(--muted);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.drop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drop-list li {
+    animation: none;
+  }
+}
+
+@media (max-width: 600px) {
+  .drop-modal {
     padding: 30px 22px;
   }
 }
@@ -5998,14 +6777,34 @@ body.wheel-result-open #root {
 /* Capturé en version shiny : illustration aux couleurs décalées (comme dans l'inventaire), cadre
    irisé au lieu d'argenté, pastille ✨ et date du premier shiny. */
 .lodex-grid > li.shiny .lodex-art img {
-  filter: hue-rotate(150deg) saturate(1.35) brightness(1.05);
+  filter: brightness(1.04);
 }
 
 .lodex-grid > li.shiny .lodex-art {
   border-color: #fff3b0;
 }
 
+/* Effets brillants de l'inventaire à l'échelle d'une petite carte : cadre irisé fin autour de
+   l'illustration, sous la pastille ✨. */
+.lodex-art .shiny-frame {
+  padding: 2px;
+}
+
+/* Reflet holo, éclat et étincelles : sur toute la carte (nom, illustration, texte), par-dessus le
+   contenu, sans bloquer le survol. */
+.lodex-card > .shiny-holo,
+.lodex-card > .shiny-shine,
+.lodex-card > .shiny-sparkles {
+  z-index: 7;
+  border-radius: inherit;
+}
+
+.lodex-card > .shiny-sparkles i {
+  font-size: calc(var(--sparkle-size, 14px) * 0.7);
+}
+
 .lodex-grid > li.shiny .lodex-art::after {
+  z-index: 6;
   content: "✨";
   background: linear-gradient(135deg, #ffe680, #9ef0ff 50%, #f7a8ff);
   font-size: 10px;
@@ -6042,6 +6841,25 @@ body.wheel-result-open #root {
     inset 0 0 0 3px rgba(0, 0, 0, 0.6),
     0 0 12px rgba(247, 200, 255, 0.6),
     0 6px 16px rgb(var(--shadow-rgb) / 0.22);
+  animation: lodex-shiny-glow 4s ease-in-out infinite;
+}
+
+/* Halo coloré qui respire autour de la carte, comme dans l'inventaire. */
+@keyframes lodex-shiny-glow {
+  50% {
+    box-shadow:
+      inset 0 0 0 2px var(--frame),
+      inset 0 0 0 3px rgba(0, 0, 0, 0.6),
+      0 0 20px rgba(120, 210, 255, 0.65),
+      0 0 38px rgba(255, 150, 230, 0.35),
+      0 6px 16px rgb(var(--shadow-rgb) / 0.22);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lodex-grid > li.caught.shiny .lodex-card {
+    animation: none;
+  }
 }
 
 .lodex-head .lodex-shiny-mark {
