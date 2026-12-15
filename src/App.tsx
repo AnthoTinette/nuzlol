@@ -5,7 +5,18 @@ import { cloudStorage, getSaveStatus, onSaveStatus, type SaveStatus } from "./st
 import { createPortal } from "react-dom";
 import DevTools from "./DevTools";
 import { supabase } from "./supabase";
-import { applyItem, itemDef, itemUsable, ITEMS, type ItemBag, type ItemDef } from "./items";
+import {
+  applyItem,
+  isActivable,
+  isBall,
+  itemDef,
+  itemUsable,
+  ballBonus,
+  shinyBonus,
+  ITEMS,
+  type ItemBag,
+  type ItemDef,
+} from "./items";
 import {
   ASSIST_PERCENT,
   DEFEAT_ASSIST_PERCENT,
@@ -19,6 +30,7 @@ import {
   MVP_WHEEL_SPINS,
   OVEREXPOSURE_DECAY,
   OVEREXPOSURE_GAIN,
+  SHINY_PERCENT,
   STREAK_FOR_REWARD,
   WHEEL_SPINS,
   WIN_POINTS,
@@ -47,7 +59,14 @@ type InventoryChampion = Champion & {
   exhausted?: boolean; // épuisé : injouable tant que la fatigue n'est pas retombée à 0
   addedAt: number; // arrivée dans l'équipe (timestamp)
   syncedAt: number; // fin de la dernière partie prise en compte (timestamp)
+  shiny?: boolean; // version shiny, tirée à la capture (SHINY_PERCENT)
 };
+
+// Shiny : comme dans Pokémon, un champion capturé a SHINY_PERCENT % de chance d'être une version
+// rare aux couleurs différentes. Tiré au moment de la capture (roue, série de victoires) ; le
+// starter et les ajouts manuels ne le sont jamais. Purement visuel. `bonus` : points de % ajoutés
+// par une potion shiny active.
+const rollShiny = (bonus = 0) => Math.random() * 100 < SHINY_PERCENT + bonus;
 
 type DdragonChampion = {
   id: string;
@@ -344,11 +363,13 @@ function ChampionCard({
   onSelect,
   progress,
   starter = false,
+  shiny = false,
 }: {
   champion: Champion;
   index: number;
   compact?: boolean;
   starter?: boolean; // premier champion de la run en cours
+  shiny?: boolean; // version shiny : couleurs changées et reflets
   selectable?: boolean;
   locked?: boolean; // carte affichée mais non cliquable (une run est déjà en cours)
   selectionState?: "selected" | "ignored";
@@ -367,7 +388,7 @@ function ChampionCard({
     <article
       className={`champion-card reveal-card ${compact ? "compact" : ""} ${
         selectable ? "selectable" : ""
-      } ${locked ? "locked" : ""} ${starter ? "starter" : ""} ${
+      } ${locked ? "locked" : ""} ${starter ? "starter" : ""} ${shiny ? "shiny" : ""} ${
         progress?.exhausted && progress.playable === false ? "exhausted" : ""
       } ${selectionState ?? ""}`}
       style={{ "--delay": `${index * 90}ms`, "--accent": champion.color } as React.CSSProperties}
@@ -379,8 +400,16 @@ function ChampionCard({
         selectable && !locked ? `Choisir ${champion.name}` : undefined
       }
     >
-      <img src={imageUrl(champion.id)} alt={`Portrait de ${champion.name}`} />
+      <img src={imageUrl(champion.id)} alt={`Portrait de ${champion.name}${shiny ? " (shiny)" : ""}`} />
       <div className="card-shade" />
+      {shiny && (
+        <>
+          <div className="shiny-shine" aria-hidden="true" />
+          <div className="shiny-tag" title={`Version shiny : ${formatPercent(SHINY_PERCENT)} de chance à chaque capture`}>
+            ✨ SHINY
+          </div>
+        </>
+      )}
       {starter && (
         <div className="starter-tag" title="Champion starter de la run">
           <Icon name="star" size={11} />
@@ -538,7 +567,14 @@ const SPIN_DURATION_MS = 7000;
 // Une entrée de la roue est soit un champion, soit un texte libre (sans `champion`).
 // `weight` est un poids relatif : la part affichée est toujours calculée par rapport au total.
 type WheelEntry = { id: string; name: string; weight: number; champion?: Champion };
-type WheelWinner = { id: string; name: string; champion?: Champion; chance: number };
+type WheelWinner = {
+  id: string;
+  name: string;
+  champion?: Champion;
+  chance: number;
+  shiny?: boolean; // tiré dès le résultat de la roue, pour l'annoncer tout de suite
+  shinyChance?: number; // chance shiny au moment du tirage (potion shiny comprise)
+};
 type EntryType = "champion" | "text";
 
 // Couleurs reprises des cartes de l'app, pour rester dans la même palette.
@@ -1517,11 +1553,15 @@ function WheelResultDialog({
           RÉSULTAT DE LA ROUE
         </div>
         <h2 id="wheel-result-title">
-          {winner.champion ? `${winner.champion.name} !` : miss ? "Pas de capture" : "La roue a parlé"}
+          {winner.champion
+            ? `${winner.shiny ? "✨ " : ""}${winner.champion.name}${winner.shiny ? " shiny" : ""} !`
+            : miss
+              ? "Pas de capture"
+              : "La roue a parlé"}
         </h2>
 
         {winner.champion ? (
-          <ChampionCard champion={winner.champion} index={0} compact />
+          <ChampionCard champion={winner.champion} index={0} compact shiny={winner.shiny} />
         ) : (
           <div className="wheel-text-result">
             <strong>{wheelLabel(winner)}</strong>
@@ -1529,6 +1569,12 @@ function WheelResultDialog({
         )}
 
         <p className="wheel-hint">Chance de sortir : {formatPercent(winner.chance)}</p>
+        {winner.shiny && (
+          <p className="shiny-announce">
+            ✨ Version shiny ! Seulement {formatPercent(winner.shinyChance ?? SHINY_PERCENT)} de
+            chance{(winner.shinyChance ?? SHINY_PERCENT) > SHINY_PERCENT ? " avec ta potion" : " à chaque capture"}.
+          </p>
+        )}
 
         {onReroll && !confirmingAdd && (
           <div className="wheel-reroll-offer">
@@ -1611,10 +1657,13 @@ function ChampionWheel({
   onRemoveFromTeam,
   lastChance = false,
   onLastChanceLost,
+  shinyBoost = 0,
 }: {
   catalog: Champion[];
   catalogLoading: boolean;
-  onAddToInventory: (champion: Champion) => "added" | "full" | "no-run" | "owned";
+  onAddToInventory: (champion: Champion, shiny: boolean) => "added" | "full" | "no-run" | "owned";
+  // Points de % de chance shiny ajoutés par une potion shiny active.
+  shinyBoost?: number;
   team: InventoryChampion[];
   // Équipe complète : la roue est bloquée tant qu'aucune place n'est libérée.
   teamFull: boolean;
@@ -1838,7 +1887,12 @@ function ChampionWheel({
     tickSound.unlock();
     const index = pickWeighted(entries);
     const { weight, ...picked } = entries[index];
-    pendingWinner.current = { ...picked, chance: (weight / totalWeight) * 100 };
+    pendingWinner.current = {
+      ...picked,
+      chance: (weight / totalWeight) * 100,
+      shiny: Boolean(picked.champion) && rollShiny(shinyBoost),
+      shinyChance: Math.min(SHINY_PERCENT + shinyBoost, 100),
+    };
     resetResult();
     // Le repère s'arrête à un endroit aléatoire de la carte gagnante (le tirage est déjà fait).
     setLanding({ index, fraction: 0.15 + Math.random() * 0.7 });
@@ -1847,7 +1901,7 @@ function ChampionWheel({
 
   function addWinner() {
     if (!winner?.champion) return;
-    const result = onAddToInventory(winner.champion);
+    const result = onAddToInventory(winner.champion, Boolean(winner.shiny));
     setFeedback(result);
     // Garder le tirage consomme les lancers restants : la roue ne peut plus être relancée.
     if (result === "added" && spins && spins.used < spins.allowed) {
@@ -2534,7 +2588,9 @@ function updateWheelFromMatches(
   team: InventoryChampion[],
   // Parties jouées avec un champion épuisé et injouable : elles ne remplissent pas la roue.
   excluded: Set<string> = new Set(),
-): WheelNotice | null {
+  // Ball active : ne compte que pour une partie jouée après son activation.
+  ball?: { def: ItemDef; at: number },
+): (WheelNotice & { ballUsed?: boolean }) | null {
   const seen = loadSeenMatches();
   try {
     const ids = [...new Set([...matches.map((match) => match.id), ...(seen ?? [])])];
@@ -2580,7 +2636,11 @@ function updateWheelFromMatches(
     .sort((first, second) => second.playedAt - first.playedAt)[0];
   if (!latest) return null;
 
-  return fillWheelFromMatch(latest, catalog);
+  return fillWheelFromMatch(
+    latest,
+    catalog,
+    ball && latest.playedAt > ball.at ? ball.def : undefined,
+  );
 }
 
 // Remplit la roue avec les stats d'une partie et règle les lancers (bonus si MVP ou ACE). Sert après une
@@ -2588,7 +2648,13 @@ function updateWheelFromMatches(
 // MVP ou ACE : le meilleur joueur de la partie a droit aux lancers bonus.
 const spinBadgeOf = (match: MatchSummary): SpinBadge | undefined => match.rating?.badge ?? undefined;
 
-function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNotice | null {
+// Avec une ball active : elle n'est consommée (ballUsed) que si la partie a au moins un kill, sinon
+// elle reste active pour la suivante.
+function fillWheelFromMatch(
+  match: MatchSummary,
+  catalog: Champion[],
+  ball?: ItemDef,
+): (WheelNotice & { ballUsed?: boolean }) | null {
   if (!match.victims) {
     return {
       title: "Roue inchangée",
@@ -2598,7 +2664,8 @@ function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNoti
     };
   }
 
-  const entries = buildWheelEntries(match, catalog);
+  const ballUsed = Boolean(ball) && match.victims.some((victim) => victim.count > 0);
+  const entries = buildWheelEntries(match, catalog, ball && ballUsed ? ballBonus(ball) : 0);
   try {
     cloudStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
   } catch {
@@ -2613,7 +2680,15 @@ function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNoti
   });
   return {
     title: "Roue mise à jour",
+    ballUsed,
     lines: [
+      ...(ball
+        ? [
+            ballUsed
+              ? `${ball.icon} ${ball.name} utilisée : ${ball.amount === null ? "capture assurée" : `+${ball.amount} % de capture`} sur cette roue.`
+              : `${ball.icon} ${ball.name} gardée : aucun kill dans cette partie, elle reste active pour la suivante.`,
+          ]
+        : []),
       `${match.win ? "Victoire" : "Défaite"} avec ${match.championName} : ${entries
         .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
         .join(" · ")}`,
@@ -2625,7 +2700,13 @@ function fillWheelFromMatch(match: MatchSummary, catalog: Champion[]): WheelNoti
 }
 
 // Entrées de la roue pour une victoire, sans rien enregistrer (sert aussi d'aperçu).
-function buildWheelEntries(match: MatchSummary, catalog: Champion[]): WheelEntry[] {
+// `ballBonus` : points de % de capture ajoutés par une ball active, pris sur « Dans le cul » et
+// répartis entre les champions tués au prorata de leur part (100 : plus de non-capture).
+function buildWheelEntries(
+  match: MatchSummary,
+  catalog: Champion[],
+  ballBonus = 0,
+): WheelEntry[] {
   if (!match.victims) return [];
   // Chaque champion tué reçoit 5 % par kill. Les assists ne comptent pas champion par champion :
   // leur total (3 % chacun) est partagé à parts égales entre les champions tués. Le reste de la
@@ -2645,7 +2726,10 @@ function buildWheelEntries(match: MatchSummary, catalog: Champion[]): WheelEntry
   }));
   // Plus de 100 % cumulés (très grosse partie) : on ramène l'ensemble à 100 %.
   const sum = raw.reduce((total, victim) => total + victim.percent, 0);
-  const scale = sum > 100 ? 100 / sum : 1;
+  const capped = Math.min(sum, 100);
+  // Ball : la part de capture grandit de ballBonus, sans dépasser 100 %.
+  const boosted = ballBonus > 0 && capped > 0 ? Math.min(capped + ballBonus, 100) : capped;
+  const scale = sum > 0 ? boosted / sum : 1;
 
   const entries: WheelEntry[] = raw.map((victim) => {
     const key = normalize(victim.champion);
@@ -3698,6 +3782,7 @@ type LostChampion = Champion & {
   reason?: "removed" | "fled" | "defeat" | "overexposed" | "exhausted";
   penalty?: number; // points perdus avec ce champion
   addedAt?: number; // arrivée dans l'équipe ; absent des pertes plus anciennes (timeline du dashboard)
+  shiny?: boolean;
 };
 
 function toLost(
@@ -3718,6 +3803,7 @@ function toLost(
     reason,
     penalty: lossPenalty(levelOf(champion)),
     addedAt: champion.addedAt,
+    ...(champion.shiny ? { shiny: true } : {}),
   };
 }
 type CurrentRun = {
@@ -3741,6 +3827,10 @@ type CurrentRun = {
   curve?: ScorePoint[];
   // Sac d'objets de la run (absent tant qu'aucun n'a été trouvé).
   items?: ItemBag;
+  // Ball activée pour la prochaine partie (déjà retirée du sac), avec sa date d'activation.
+  activeBall?: { item: string; at: number };
+  // Potion shiny activée pour le prochain champion obtenu (déjà retirée du sac).
+  activeShiny?: { item: string; at: number };
 };
 type Milestone = { points: number; at: number };
 // Variation de points d'une partie (ou d'un retrait manuel, sans `game`).
@@ -5881,15 +5971,28 @@ function buildSyncReport(
 function ItemBagPanel({
   items,
   team,
+  activeBall,
+  activeShiny,
   onUse,
+  onActivate,
 }: {
   items: ItemBag;
   team: InventoryChampion[];
+  activeBall?: string;
+  activeShiny?: string;
   onUse: (item: string, championId: string) => void;
+  onActivate: (item: string) => void;
 }) {
   const [using, setUsing] = useState<ItemDef | null>(null);
   const [notice, setNotice] = useState("");
   const owned = ITEMS.filter((item) => (items[item.id] ?? 0) > 0);
+  const active = activeBall ? itemDef(activeBall) : undefined;
+  const potion = activeShiny ? itemDef(activeShiny) : undefined;
+  // Effet d'un objet à activer, pour l'annonce et l'encadré « active ».
+  const activeEffect = (item: ItemDef) =>
+    isBall(item)
+      ? `${item.amount === null ? "capture assurée" : `+${ballBonus(item)} % de capture`} sur la roue de ta prochaine partie, victoire ou défaite`
+      : `${item.amount === null ? "shiny assuré" : `+${shinyBonus(item)} % de chance shiny`} pour le prochain champion obtenu (roue ou série de victoires)`;
 
   return (
     <section className="item-bag" aria-label="Sac d'objets">
@@ -5900,32 +6003,60 @@ function ItemBagPanel({
           la fin de la run
         </span>
       </header>
+      {[active, potion].map(
+        (item) =>
+          item && (
+            <p className="item-bag-active" key={item.id}>
+              {item.icon} <strong>{item.name}</strong> active : {activeEffect(item)}.
+            </p>
+          ),
+      )}
       {owned.length ? (
         <ul>
-          {owned.map((item) => (
-            <li key={item.id}>
-              <span className="item-icon" aria-hidden="true">
-                {item.icon}
-              </span>
-              <div>
-                <strong>
-                  {item.name} <em>×{items[item.id]}</em>
-                </strong>
-                <p>{item.description}</p>
-              </div>
-              <button
-                className="primary-button"
-                onClick={() => {
-                  setNotice("");
-                  setUsing(item);
-                }}
-                disabled={!team.some((champion) => itemUsable(item, champion))}
-                title={team.some((champion) => itemUsable(item, champion)) ? undefined : "Aucun champion n'en a besoin"}
-              >
-                Utiliser
-              </button>
-            </li>
-          ))}
+          {owned.map((item) => {
+            const activable = isActivable(item);
+            const taken = isBall(item) ? activeBall : activeShiny;
+            const usable = activable
+              ? !taken
+              : team.some((champion) => itemUsable(item, champion));
+            return (
+              <li key={item.id}>
+                <span className="item-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+                <div>
+                  <strong>
+                    {item.name} <em>×{items[item.id]}</em>
+                  </strong>
+                  <p>{item.description}</p>
+                </div>
+                <button
+                  className="primary-button"
+                  onClick={() => {
+                    setNotice("");
+                    if (!activable) {
+                      setUsing(item);
+                      return;
+                    }
+                    onActivate(item.id);
+                    setNotice(`${item.icon} ${item.name} activée : ${activeEffect(item)}.`);
+                  }}
+                  disabled={!usable}
+                  title={
+                    usable
+                      ? undefined
+                      : activable
+                        ? isBall(item)
+                          ? "Une ball est déjà active pour la prochaine partie"
+                          : "Une potion shiny est déjà active pour le prochain champion"
+                        : "Aucun champion n'en a besoin"
+                  }
+                >
+                  {activable ? "Activer" : "Utiliser"}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       ) : (
         <p className="item-bag-empty">Aucun objet pour l'instant : gagne des parties pour en trouver.</p>
@@ -6018,10 +6149,12 @@ function StreakRewardDialog({
   onClose,
 }: {
   teamFull: boolean;
-  onDraw: () => Champion | null;
+  onDraw: () => (Champion & { shiny?: boolean; shinyChance?: number }) | null;
   onClose: () => void;
 }) {
-  const [drawn, setDrawn] = useState<Champion | null>(null);
+  const [drawn, setDrawn] = useState<(Champion & { shiny?: boolean; shinyChance?: number }) | null>(
+    null,
+  );
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -6053,11 +6186,25 @@ function StreakRewardDialog({
           <Icon name="star" size={16} />
           SÉRIE DE {STREAK_FOR_REWARD} VICTOIRES
         </div>
-        <h2 id="streak-title">{drawn ? `${drawn.name} te rejoint !` : "Tu es en feu !"}</h2>
+        <h2 id="streak-title">
+          {drawn
+            ? `${drawn.shiny ? "✨ " : ""}${drawn.name}${drawn.shiny ? " shiny" : ""} te rejoint !`
+            : "Tu es en feu !"}
+        </h2>
 
         {drawn ? (
           <>
-            <ChampionCard champion={drawn} index={0} compact />
+            <ChampionCard champion={drawn} index={0} compact shiny={drawn.shiny} />
+            {drawn.shiny && (
+              <p className="shiny-announce">
+                ✨ Version shiny ! Seulement {formatPercent(drawn.shinyChance ?? SHINY_PERCENT)} de
+                chance
+                {(drawn.shinyChance ?? SHINY_PERCENT) > SHINY_PERCENT
+                  ? " avec ta potion"
+                  : " à chaque capture"}
+                .
+              </p>
+            )}
             <p className="wheel-hint">
               Ajouté à l'inventaire. Ta série de victoires repart de 0.
             </p>
@@ -6213,7 +6360,9 @@ function currentTheme(): Theme {
 }
 
 const DEX_STORAGE_KEY = "rift-vault-dex";
-type DexEntry = { firstAt: number; lastAt: number; keys: string[] };
+// shinyAt : première capture en version shiny (absent tant qu'il n'a jamais été capturé shiny).
+type DexEntry = { firstAt: number; lastAt: number; keys: string[]; shinyAt?: number };
+type DexCapture = { id: string; at: number; shiny?: boolean };
 type Dex = Record<string, DexEntry>;
 
 function loadDex(): Dex {
@@ -6229,38 +6378,44 @@ function loadDex(): Dex {
 // starters. Une capture est repérée par champion et minute d'arrivée : le starter, présent à la
 // fois comme starter et dans l'équipe, n'est compté qu'une fois.
 function collectCaptures(log: RunLog, inventory: InventoryChampion[]) {
-  const captures: { id: string; at: number }[] = [];
-  const add = (id: string | undefined, at: number | null | undefined) => {
-    if (id && at && Number.isFinite(at)) captures.push({ id, at });
+  const captures: DexCapture[] = [];
+  const add = (id: string | undefined, at: number | null | undefined, shiny?: boolean) => {
+    if (id && at && Number.isFinite(at)) captures.push({ id, at, shiny });
   };
-  for (const champion of inventory) add(champion.id, champion.addedAt);
+  for (const champion of inventory) add(champion.id, champion.addedAt, champion.shiny);
   add(log.current.starter?.id, log.current.startedAt);
   for (const champion of log.current.lost) {
-    add(champion.id, champion.addedAt ?? log.current.startedAt ?? champion.lostAt);
+    add(champion.id, champion.addedAt ?? log.current.startedAt ?? champion.lostAt, champion.shiny);
   }
   for (const record of log.history) {
     add(record.starter?.id, record.startedAt);
     for (const champion of record.lost) {
-      add(champion.id, champion.addedAt ?? record.startedAt ?? champion.lostAt);
+      add(champion.id, champion.addedAt ?? record.startedAt ?? champion.lostAt, champion.shiny);
     }
   }
   return captures;
 }
 
-function mergeDex(dex: Dex, captures: { id: string; at: number }[]): Dex | null {
+function mergeDex(dex: Dex, captures: DexCapture[]): Dex | null {
   let next: Dex | null = null;
-  for (const { id, at } of captures) {
+  for (const { id, at, shiny } of captures) {
     const key = String(Math.round(at / 60_000));
     const entry = (next ?? dex)[id];
-    if (entry?.keys.includes(key)) continue;
+    const known = entry?.keys.includes(key);
+    // Capture déjà comptée : seule la date du premier shiny peut encore changer.
+    const shinyAt = shiny ? Math.min(entry?.shinyAt ?? at, at) : entry?.shinyAt;
+    if (known && shinyAt === entry?.shinyAt) continue;
     next ??= { ...dex };
-    next[id] = entry
-      ? {
-          firstAt: Math.min(entry.firstAt, at),
-          lastAt: Math.max(entry.lastAt, at),
-          keys: [...entry.keys, key],
-        }
-      : { firstAt: at, lastAt: at, keys: [key] };
+    next[id] = {
+      ...(entry
+        ? {
+            firstAt: Math.min(entry.firstAt, at),
+            lastAt: Math.max(entry.lastAt, at),
+            keys: known ? entry.keys : [...entry.keys, key],
+          }
+        : { firstAt: at, lastAt: at, keys: [key] }),
+      ...(shinyAt ? { shinyAt } : {}),
+    };
   }
   return next;
 }
@@ -6367,7 +6522,7 @@ function LolDexPage({
   seen: DexSeen;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "caught" | "seen" | "missing">("all");
+  const [filter, setFilter] = useState<"all" | "caught" | "shiny" | "seen" | "missing">("all");
   useEffect(() => {
     // Prépare le son dès l'ouverture (on arrive ici par un clic, l'audio est donc autorisé).
     dexHoverSound.unlock();
@@ -6387,11 +6542,12 @@ function LolDexPage({
   });
   const caught = cards.filter((card) => card.state === "caught").length;
   const spotted = cards.filter((card) => card.state === "seen").length;
+  const shinies = cards.filter((card) => card.entry?.shinyAt).length;
   const percent = catalog.length ? Math.round((caught / catalog.length) * 100) : 0;
   const search = normalize(query);
   const shown = cards.filter(
-    ({ champion, state }) =>
-      (filter === "all" || state === filter) &&
+    ({ champion, state, entry }) =>
+      (filter === "all" || (filter === "shiny" ? Boolean(entry?.shinyAt) : state === filter)) &&
       (!search || normalize(champion.name).includes(search)),
   );
 
@@ -6416,6 +6572,7 @@ function LolDexPage({
           </strong>
           <span>
             capturés · {percent} %{spotted > 0 && ` · ${spotted} aperçu${spotted > 1 ? "s" : ""}`}
+            {shinies > 0 && ` · ✨ ${shinies} shiny`}
           </span>
           <i style={{ width: `${percent}%` }} aria-hidden="true" />
         </div>
@@ -6434,6 +6591,7 @@ function LolDexPage({
             [
               ["all", `Tous (${catalog.length})`],
               ["caught", `Capturés (${caught})`],
+              ["shiny", `✨ Shiny (${shinies})`],
               ["seen", `Aperçus (${spotted})`],
               ["missing", `Inconnus (${catalog.length - caught - spotted})`],
             ] as const
@@ -6461,11 +6619,11 @@ function LolDexPage({
             return (
               <li
                 key={champion.id}
-                className={state}
+                className={`${state}${entry?.shinyAt ? " shiny" : ""}`}
                 style={{ "--champion-color": champion.color, ...shineTimings.get(champion.id) } as React.CSSProperties}
                 title={
                   entry
-                    ? `${champion.name} · capturé ${count > 1 ? `${count} fois, la première le` : "le"} ${formatDexDate(entry.firstAt)}`
+                    ? `${champion.name} · capturé ${count > 1 ? `${count} fois, la première le` : "le"} ${formatDexDate(entry.firstAt)}${entry.shinyAt ? ` · ✨ shiny capturé le ${formatDexDate(entry.shinyAt)}` : ""}`
                     : sighting
                       ? `${champion.name} · aperçu en partie le ${formatDexDate(sighting.firstAt)}, pas encore capturé`
                       : `${champion.name} · jamais rencontré`
@@ -6478,7 +6636,15 @@ function LolDexPage({
                     champion), encart de texte (capture), pied avec extension, rareté et numéro. */}
                 <div className="lodex-card">
                   <header className="lodex-head">
-                    <strong>{champion.name}</strong>
+                    <strong>
+                      {champion.name}
+                      {entry?.shinyAt && (
+                        <span className="lodex-shiny-mark" aria-label="shiny">
+                          {" "}
+                          ✨
+                        </span>
+                      )}
+                    </strong>
                     <span>Nº {String(number).padStart(3, "0")}</span>
                   </header>
                   <div className="lodex-art">
@@ -6491,6 +6657,11 @@ function LolDexPage({
                         <span>Capturé le</span>
                         <b>{formatDexDate(entry.firstAt)}</b>
                         {count > 1 && <em>Capturé {count} fois</em>}
+                        {entry.shinyAt && (
+                          <em className="lodex-shiny-date">
+                            ✨ Shiny le {formatDexDate(entry.shinyAt)}
+                          </em>
+                        )}
                       </>
                     ) : sighting ? (
                       <>
@@ -6759,7 +6930,8 @@ export default function App({ account }: { account: Account }) {
     [addableChampions, selectedId],
   );
 
-  function addChampions(nextChampions: Champion[]) {
+  // `shiny` : identifiants des champions ajoutés en version shiny.
+  function addChampions(nextChampions: Champion[], shiny: Set<string> = new Set()) {
     setInventory((current) => {
       const now = Date.now();
       const next = [...current];
@@ -6778,6 +6950,7 @@ export default function App({ account }: { account: Account }) {
           overexposure: 0,
           addedAt: now,
           syncedAt: now,
+          ...(shiny.has(champion.id) ? { shiny: true } : {}),
         });
       });
       return next;
@@ -6835,7 +7008,7 @@ export default function App({ account }: { account: Account }) {
 
   // Récompense de série : un champion tiré au hasard parmi tous ceux du jeu (hors équipe actuelle)
   // rejoint l'inventaire, puis la série de victoires repart de 0.
-  function drawStreakReward(): Champion | null {
+  function drawStreakReward(): (Champion & { shiny?: boolean; shinyChance?: number }) | null {
     const { run: currentRun, runLog: log, inventory: team, championCatalog: catalog } =
       latest.current;
     if (!currentRun.started || !log.current.streakReward) return null;
@@ -6844,19 +7017,36 @@ export default function App({ account }: { account: Account }) {
     const pool = catalog.filter((champion) => !owned.has(champion.id));
     if (!pool.length) return null;
     const champion = pool[Math.floor(Math.random() * pool.length)];
-    addChampions([champion]);
+    const boost = activeShinyBoost(log);
+    const shiny = rollShiny(boost);
+    addChampions([champion], new Set(shiny ? [champion.id] : []));
     setRunLog((current) => ({
       ...current,
-      current: { ...current.current, winStreak: 0, streakReward: false },
+      // La potion shiny active est consommée par ce champion.
+      current: { ...current.current, winStreak: 0, streakReward: false, activeShiny: undefined },
     }));
-    return champion;
+    return { ...champion, shiny, shinyChance: Math.min(SHINY_PERCENT + boost, 100) };
   }
 
-  function addWinnerToInventory(champion: Champion): "added" | "full" | "no-run" | "owned" {
+  // Chance shiny ajoutée par la potion shiny active (0 sans potion).
+  function activeShinyBoost(log: RunLog) {
+    const active = log.current.activeShiny;
+    const def = active && itemDef(active.item);
+    return def ? shinyBonus(def) : 0;
+  }
+
+  function addWinnerToInventory(
+    champion: Champion,
+    shiny = false,
+  ): "added" | "full" | "no-run" | "owned" {
     if (!run.started) return "no-run";
     if (inventory.some((item) => item.id === champion.id)) return "owned";
     if (totalChampions >= MAX_INVENTORY_SIZE) return "full";
-    addChampions([champion]);
+    addChampions([champion], new Set(shiny ? [champion.id] : []));
+    // La potion shiny active est consommée par ce champion (shiny ou non).
+    if (runLog.current.activeShiny) {
+      setRunLog((log) => ({ ...log, current: { ...log.current, activeShiny: undefined } }));
+    }
     // Dernière chance réussie : la run est sauvée.
     if (runLog.current.lastChance) {
       setRunLog((log) => ({ ...log, current: { ...log.current, lastChance: false } }));
@@ -6996,12 +7186,19 @@ export default function App({ account }: { account: Account }) {
   // Appelée à chaque récupération de l'historique : une nouvelle partie met la roue à jour.
   function handleFetchedMatches(matches: MatchSummary[], excluded: Set<string> = new Set()) {
     const hadSubstitute = loadSubstitute() !== null;
+    const active = latest.current.runLog.current.activeBall;
+    const activeDef = active && itemDef(active.item);
     const notice = updateWheelFromMatches(
       matches,
       latest.current.championCatalog,
       latest.current.inventory,
       excluded,
+      activeDef ? { def: activeDef, at: active.at } : undefined,
     );
+    // Ball active utilisée par la roue de cette partie : elle est consommée.
+    if (notice?.ballUsed) {
+      setRunLog((log) => ({ ...log, current: { ...log.current, activeBall: undefined } }));
+    }
     // Remplaçant consommé par une défaite : la page Roue doit quand même le retirer.
     if (!notice && hadSubstitute && !loadSubstitute()) setWheelVersion((version) => version + 1);
     if (!notice) return;
@@ -7253,6 +7450,198 @@ export default function App({ account }: { account: Account }) {
       current: {
         ...state.current,
         items: { ...state.current.items, [item]: (state.current.items?.[item] ?? 0) - 1 },
+      },
+    }));
+  }
+
+  // ---------- Inventaire : glisser-déposer pour ranger les cartes ----------
+  // Souris : le glisser commence après quelques pixels. Doigt : après un appui long (sinon le
+  // geste fait défiler la page normalement). L'ordre est réorganisé en direct et enregistré avec
+  // l'inventaire.
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  // Après un premier rangement, l'animation d'apparition des cartes ne doit plus se rejouer.
+  const [inventorySorted, setInventorySorted] = useState(false);
+  // La carte saisie suit le pointeur (transform posé directement sur l'élément, sans rendu React) ;
+  // les autres glissent vers leur nouvelle place (FLIP) ; au lâcher, la carte rejoint sa case.
+  const inventoryGrid = useRef<HTMLDivElement>(null);
+  const inventoryDrag = useRef<{
+    id: string;
+    el: HTMLElement;
+    pointerId: number;
+    x: number; // point de départ (écran)
+    y: number;
+    grabX: number; // point saisi dans la carte
+    grabY: number;
+    pointerX: number; // dernière position du pointeur (écran)
+    pointerY: number;
+    touch: boolean;
+    active: boolean;
+    timer?: number;
+  } | null>(null);
+  // Positions à l'écran des cartes juste avant une réorganisation (pour les animer).
+  const inventoryFlip = useRef<Map<string, DOMRect> | null>(null);
+  const SETTLE = "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+
+  const inventoryItems = () => [
+    ...(inventoryGrid.current?.querySelectorAll<HTMLElement>("[data-inventory-id]") ?? []),
+  ];
+
+  // Place la carte saisie sous le pointeur, depuis sa case actuelle dans la grille.
+  function placeDraggedCard() {
+    const drag = inventoryDrag.current;
+    const grid = inventoryGrid.current;
+    if (!drag?.active || !grid) return;
+    const box = grid.getBoundingClientRect();
+    const x = drag.pointerX - box.left - drag.grabX - drag.el.offsetLeft;
+    const y = drag.pointerY - box.top - drag.grabY - drag.el.offsetTop;
+    drag.el.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.04)`;
+  }
+
+  function startInventoryDrag() {
+    const drag = inventoryDrag.current;
+    if (!drag || drag.active) return;
+    drag.active = true;
+    drag.el.style.transition = "none";
+    drag.el.style.zIndex = "20";
+    placeDraggedCard();
+    setDraggingId(drag.id);
+    setInventorySorted(true);
+    if (drag.touch) navigator.vibrate?.(15);
+  }
+
+  function endInventoryDrag() {
+    const drag = inventoryDrag.current;
+    if (drag?.timer) window.clearTimeout(drag.timer);
+    inventoryDrag.current = null;
+    setDraggingId(null);
+    if (!drag?.active) return;
+    // La carte rejoint sa case en douceur, puis reprend son style normal.
+    const el = drag.el;
+    el.style.transition = SETTLE;
+    el.style.transform = "";
+    const done = () => {
+      el.style.transition = "";
+      el.style.zIndex = "";
+      el.removeEventListener("transitionend", done);
+    };
+    el.addEventListener("transitionend", done);
+    window.setTimeout(done, 300);
+  }
+
+  function onInventoryPointerDown(event: React.PointerEvent<HTMLDivElement>, id: string) {
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
+    const grid = inventoryGrid.current;
+    if (!grid || inventoryDrag.current) return;
+    const touch = event.pointerType === "touch";
+    // Souris : empêche le glisser natif de l'image et la sélection de texte.
+    if (!touch) event.preventDefault();
+    const el = event.currentTarget;
+    el.setPointerCapture(event.pointerId);
+    const box = grid.getBoundingClientRect();
+    inventoryDrag.current = {
+      id,
+      el,
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      grabX: event.clientX - box.left - el.offsetLeft,
+      grabY: event.clientY - box.top - el.offsetTop,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      touch,
+      active: false,
+      timer: touch ? window.setTimeout(startInventoryDrag, 300) : undefined,
+    };
+  }
+
+  function onInventoryPointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = inventoryDrag.current;
+    const grid = inventoryGrid.current;
+    if (!drag || !grid || drag.pointerId !== event.pointerId) return;
+    drag.pointerX = event.clientX;
+    drag.pointerY = event.clientY;
+    if (!drag.active) {
+      const moved = Math.hypot(event.clientX - drag.x, event.clientY - drag.y);
+      // Doigt qui bouge avant la fin de l'appui long : c'est un défilement, pas un glisser.
+      if (drag.touch && moved > 8) endInventoryDrag();
+      else if (!drag.touch && moved > 6) startInventoryDrag();
+      return;
+    }
+    placeDraggedCard();
+    // Case survolée, d'après la place des cartes dans la grille (sans leurs animations).
+    const box = grid.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    const over = inventoryItems().find(
+      (el) =>
+        el !== drag.el &&
+        px >= el.offsetLeft &&
+        px < el.offsetLeft + el.offsetWidth &&
+        py >= el.offsetTop &&
+        py < el.offsetTop + el.offsetHeight,
+    )?.dataset.inventoryId;
+    if (!over) return;
+    inventoryFlip.current = new Map(
+      inventoryItems().map((el) => [el.dataset.inventoryId ?? "", el.getBoundingClientRect()]),
+    );
+    setInventory((current) => {
+      const from = current.findIndex((champion) => champion.id === drag.id);
+      const to = current.findIndex((champion) => champion.id === over);
+      if (from < 0 || to < 0) return current;
+      const next = [...current];
+      next.splice(to, 0, ...next.splice(from, 1));
+      return next;
+    });
+  }
+
+  // Après une réorganisation : chaque carte repart de son ancienne position et glisse vers la
+  // nouvelle ; la carte saisie est replacée sous le pointeur depuis sa nouvelle case.
+  useLayoutEffect(() => {
+    const before = inventoryFlip.current;
+    inventoryFlip.current = null;
+    if (!before) return;
+    const dragged = inventoryDrag.current?.el;
+    for (const el of inventoryItems()) {
+      if (el === dragged) continue;
+      const from = before.get(el.dataset.inventoryId ?? "");
+      if (!from) continue;
+      el.style.transition = "none";
+      el.style.transform = "";
+      const to = el.getBoundingClientRect();
+      const dx = from.left - to.left;
+      const dy = from.top - to.top;
+      if (!dx && !dy) continue;
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      void el.offsetWidth; // applique la position de départ avant l'animation
+      el.style.transition = SETTLE;
+      el.style.transform = "";
+    }
+    placeDraggedCard();
+  }, [inventory]);
+
+  // Pendant un glisser au doigt, la page ne doit pas défiler.
+  useEffect(() => {
+    const block = (event: TouchEvent) => {
+      if (inventoryDrag.current?.active) event.preventDefault();
+    };
+    document.addEventListener("touchmove", block, { passive: false });
+    return () => document.removeEventListener("touchmove", block);
+  }, []);
+
+  // Active un objet du sac : une ball pour la prochaine partie, une potion shiny pour le prochain
+  // champion obtenu. Une seule de chaque sorte active à la fois.
+  function activateItem(item: string) {
+    const log = latest.current.runLog;
+    const def = itemDef(item);
+    if (!def || !isActivable(def) || (log.current.items?.[item] ?? 0) <= 0) return;
+    const slot = isBall(def) ? "activeBall" : "activeShiny";
+    if (log.current[slot]) return;
+    setRunLog((state) => ({
+      ...state,
+      current: {
+        ...state.current,
+        items: { ...state.current.items, [item]: (state.current.items?.[item] ?? 0) - 1 },
+        [slot]: { item, at: Date.now() },
       },
     }));
   }
@@ -7581,6 +7970,16 @@ export default function App({ account }: { account: Account }) {
                     </p>
                   </div>
                 </div>
+                <div className="rule-line">
+                  <span>✨</span>
+                  <div>
+                    <strong>Shiny</strong>
+                    <p>
+                      {formatPercent(SHINY_PERCENT)} de chance qu'un champion capturé soit shiny :
+                      version rare aux couleurs différentes
+                    </p>
+                  </div>
+                </div>
                 {SHOW_ITEMS && (
                   <div className="rule-line">
                     <span>
@@ -7590,7 +7989,8 @@ export default function App({ account }: { account: Account }) {
                       <strong>Objets</strong>
                       <p>
                         {ITEM_DROP_PERCENT}% de chance par victoire, garanti en MVP/ACE · à utiliser
-                        sur ton équipe (fatigue, ennui)
+                        sur ton équipe (fatigue, ennui), balls à activer pour la prochaine partie
+                        (+% de capture) ou potion pour le prochain champion (+% de shiny)
                       </p>
                     </div>
                   </div>
@@ -7691,6 +8091,7 @@ export default function App({ account }: { account: Account }) {
           onRemoveFromTeam={removeChampion}
           lastChance={run.started && Boolean(runLog.current.lastChance) && !inventory.length}
           onLastChanceLost={endRunAfterLastChance}
+          shinyBoost={run.started ? activeShinyBoost(runLog) : 0}
         />
       ) : page === "history" ? (
         <MatchHistory
@@ -7804,18 +8205,41 @@ export default function App({ account }: { account: Account }) {
           )}
 
           {run.started && SHOW_ITEMS && (
-            <ItemBagPanel items={runLog.current.items ?? {}} team={inventory} onUse={consumeItem} />
+            <ItemBagPanel
+              items={runLog.current.items ?? {}}
+              team={inventory}
+              activeBall={runLog.current.activeBall?.item}
+              activeShiny={runLog.current.activeShiny?.item}
+              onUse={consumeItem}
+              onActivate={activateItem}
+            />
           )}
 
           {inventory.length ? (
-            <div className="inventory-grid">
+            <div
+              ref={inventoryGrid}
+              className={`inventory-grid ${inventorySorted ? "sorted" : ""} ${
+                draggingId ? "is-dragging" : ""
+              }`}
+            >
               {inventory.map((champion, index) => (
-                <div className="inventory-item" key={champion.id}>
+                <div
+                  className={`inventory-item ${draggingId === champion.id ? "dragging" : ""}`}
+                  key={champion.id}
+                  data-inventory-id={champion.id}
+                  title="Glisser pour changer l'ordre"
+                  onPointerDown={(event) => onInventoryPointerDown(event, champion.id)}
+                  onPointerMove={onInventoryPointerMove}
+                  onPointerUp={endInventoryDrag}
+                  onPointerCancel={endInventoryDrag}
+                  onContextMenu={(event) => draggingId && event.preventDefault()}
+                >
                   <ChampionCard
                     champion={champion}
                     index={index}
                     compact
                     starter={run.started && runLog.current.starter?.id === champion.id}
+                    shiny={champion.shiny}
                     progress={{
                       level: levelOf(champion),
                       games: champion.games,

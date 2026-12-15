@@ -11,8 +11,14 @@ import { supabase } from "./supabase";
 //   fatigue : retire `amount` de fatigue (null : remet à 0). Un champion épuisé n'est rétabli que
 //             si sa fatigue retombe à 0.
 //   boredom : retire `amount` d'ennui (null : remet à 0).
-export type ItemEffect = "fatigue" | "boredom";
-const EFFECTS: ItemEffect[] = ["fatigue", "boredom"];
+//   capture : ball. S'active pour la prochaine partie (victoire ou défaite) et ajoute `amount` % de
+//             capture à sa roue, pris sur « Dans le cul » (null : 100 %, capture assurée). Il faut
+//             au moins un kill dans la partie : sinon la ball reste active pour la suivante.
+//   shiny   : s'active pour le prochain champion obtenu (roue ou série de victoires) et ajoute
+//             `amount` % à sa chance d'être shiny (null : shiny assuré). Consommée quand ce
+//             champion rejoint l'équipe.
+export type ItemEffect = "fatigue" | "boredom" | "capture" | "shiny";
+const EFFECTS: ItemEffect[] = ["fatigue", "boredom", "capture", "shiny"];
 
 export type ItemDef = {
   id: string;
@@ -20,7 +26,7 @@ export type ItemDef = {
   icon: string;
   description: string;
   effect: ItemEffect;
-  amount: number | null; // null : remet la jauge à 0
+  amount: number | null; // null : remet la jauge à 0 (ball : 100 % de capture)
   weight: number; // chance relative d'être l'objet trouvé (0 : ne tombe plus)
 };
 
@@ -57,18 +63,71 @@ export let ITEMS: ItemDef[] = [
     amount: null,
     weight: 15,
   },
+  {
+    id: "superball",
+    name: "Super Ball",
+    icon: "🔵",
+    description: "Prochaine partie : +10 % de capture sur la roue, victoire ou défaite.",
+    effect: "capture",
+    amount: 10,
+    weight: 10,
+  },
+  {
+    id: "masterball",
+    name: "Master Ball",
+    icon: "🟣",
+    description: "Prochaine partie : +30 % de capture sur la roue, victoire ou défaite.",
+    effect: "capture",
+    amount: 30,
+    weight: 4,
+  },
+  {
+    id: "overmegabrokenball",
+    name: "Over Mega Broken Ball",
+    icon: "🌈",
+    description: "Prochaine partie : 100 % de capture, la roue ne peut plus tomber sur « Dans le cul ».",
+    effect: "capture",
+    amount: null,
+    weight: 1,
+  },
+  {
+    id: "shinypotion",
+    name: "Potion chromatique",
+    icon: "🌟",
+    description: "Prochain champion obtenu (roue ou série de victoires) : +20 % de chance d'être shiny.",
+    effect: "shiny",
+    amount: 20,
+    weight: 5,
+  },
 ];
 
 export const itemDef = (id: string) => ITEMS.find((item) => item.id === id);
 
-// L'objet a-t-il un effet sur ce champion ?
+// Ball : s'active pour la prochaine partie au lieu d'être utilisée sur un champion.
+export const isBall = (item: ItemDef) => item.effect === "capture";
+
+// Part de capture ajoutée à la roue par une ball, en points de %.
+export const ballBonus = (item: ItemDef) => item.amount ?? 100;
+
+// Potion shiny : s'active pour le prochain champion obtenu.
+export const isShinyPotion = (item: ItemDef) => item.effect === "shiny";
+
+// Chance shiny ajoutée par une potion shiny, en points de %.
+export const shinyBonus = (item: ItemDef) => item.amount ?? 100;
+
+// Objet qu'on active (ball, potion shiny) au lieu de l'utiliser sur un champion.
+export const isActivable = (item: ItemDef) => isBall(item) || isShinyPotion(item);
+
+// L'objet a-t-il un effet sur ce champion ? (Jamais pour un objet à activer.)
 export function itemUsable(item: ItemDef, champion: Gauges) {
+  if (isActivable(item)) return false;
   return item.effect === "fatigue"
     ? champion.overexposure > 0 || Boolean(champion.exhausted)
     : champion.boredom > 0;
 }
 
 export function applyItem<T extends Gauges>(item: ItemDef, champion: T): T {
+  if (isActivable(item)) return champion;
   const lower = (value: number) => (item.amount === null ? 0 : Math.max(value - item.amount, 0));
   if (item.effect === "boredom") return { ...champion, boredom: lower(champion.boredom) };
   const overexposure = lower(champion.overexposure);
@@ -93,8 +152,12 @@ function parseRow(row: Row): ItemDef | string {
   if (!row.name?.trim()) return "nom vide";
   if (!EFFECTS.includes(row.effect as ItemEffect))
     return `effet « ${row.effect} » inconnu (attendu : ${EFFECTS.join(", ")})`;
-  if (amount !== null && !(Number.isInteger(amount) && amount >= 1 && amount <= 30))
-    return "amount attendu entier entre 1 et 30, ou vide pour remettre à 0";
+  const percent = row.effect === "capture" || row.effect === "shiny";
+  const maxAmount = percent ? 100 : 30;
+  if (amount !== null && !(Number.isInteger(amount) && amount >= 1 && amount <= maxAmount))
+    return percent
+      ? "amount attendu entier entre 1 et 100 (en %), ou vide pour 100 %"
+      : "amount attendu entier entre 1 et 30, ou vide pour remettre à 0";
   if (!(Number.isFinite(weight) && weight >= 0)) return "weight attendu positif ou nul";
   return {
     id: row.id.trim(),

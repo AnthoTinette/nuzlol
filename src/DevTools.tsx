@@ -57,7 +57,8 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
     { ...plain(b), quantity: 1, wins: 1, games: 3, boredom: 2, streak: 0, overexposure: 3, exhausted: true },
     // Presque à bout d'ennui : il fuit s'il n'est pas joué à la prochaine partie.
     { ...plain(c), quantity: 1, wins: 0, games: 1, boredom: 5, streak: 0, overexposure: 0 },
-    { ...plain(d), quantity: 1, wins: 0, games: 0, boredom: 0, streak: 0, overexposure: 0 },
+    // Version shiny, pour voir son rendu.
+    { ...plain(d), quantity: 1, wins: 0, games: 0, boredom: 0, streak: 0, overexposure: 0, shiny: true },
   ].map((champion, index) => ({
     ...champion,
     // Starter au début de la run, puis une capture toutes les ~14 h : la timeline s'étale.
@@ -99,7 +100,8 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
       games: 14,
       winStreak: 2, // une victoire de plus déclenche le tirage de récompense
       streakReward: false,
-      items: { potion: 2, remedy: 1, elixir: 1 }, // sac d'objets de la run
+      // sac d'objets de la run
+      items: { potion: 2, remedy: 1, elixir: 1, superball: 1, masterball: 1, overmegabrokenball: 1, shinypotion: 1 },
     },
     history: [
       {

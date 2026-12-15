@@ -427,6 +427,14 @@ main {
   font-weight: 600;
 }
 
+.item-bag-active {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(95, 168, 160, 0.18);
+  font-size: 13px;
+}
+
 .item-modal {
   border-top: 4px solid #5fa8a0;
 }
@@ -787,6 +795,93 @@ main {
     linear-gradient(0deg, rgba(10, 13, 12, 0.95), rgba(10, 13, 12, 0.06) 65%);
 }
 
+/* Shiny : couleurs décalées comme un Pokémon shiny, reflet qui balaie la carte, liseré irisé et
+   étiquette en haut à droite. */
+.champion-card.shiny > img {
+  filter: hue-rotate(150deg) saturate(1.35) brightness(1.05);
+}
+
+.shiny-shine {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    transparent 30%,
+    rgba(255, 255, 255, 0.05) 42%,
+    rgba(255, 255, 255, 0.45) 50%,
+    rgba(255, 255, 255, 0.05) 58%,
+    transparent 70%
+  );
+  background-size: 250% 100%;
+  /* Sans répétition : sinon une copie du reflet entre dans la carte et s'arrête à mi-chemin. */
+  background-repeat: no-repeat;
+  mix-blend-mode: overlay;
+  animation: shiny-sweep 3.6s ease-in-out infinite;
+}
+
+.champion-card.shiny::after {
+  box-shadow:
+    inset 0 0 0 3px rgba(255, 255, 255, 0.55),
+    inset 0 0 28px rgba(140, 220, 255, 0.45);
+}
+
+.shiny-tag {
+  position: absolute;
+  z-index: 4;
+  top: 22px;
+  right: 22px;
+  padding: 6px 10px;
+  background: linear-gradient(120deg, #ffe680, #9ef0ff, #f7a8ff, #ffe680);
+  background-size: 300% 100%;
+  color: var(--ink);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  animation: shiny-tag 4s linear infinite;
+}
+
+.compact .shiny-tag {
+  top: 14px;
+  right: 14px;
+}
+
+.shiny-announce {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: linear-gradient(120deg, rgba(255, 230, 128, 0.35), rgba(158, 240, 255, 0.35), rgba(247, 168, 255, 0.35));
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* Le reflet traverse toute la carte, puis attend hors champ avant le passage suivant. */
+@keyframes shiny-sweep {
+  0% {
+    background-position: 120% 0;
+  }
+  70%,
+  100% {
+    background-position: -120% 0;
+  }
+}
+
+@keyframes shiny-tag {
+  to {
+    background-position: 300% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shiny-shine,
+  .shiny-tag {
+    animation: none;
+  }
+}
+
 /* Champion starter de la run : étiquette dorée en haut et liseré doré autour de la carte. */
 .starter-tag {
   position: absolute;
@@ -942,6 +1037,7 @@ main {
 }
 
 .inventory-grid {
+  position: relative; /* repère des cartes pendant le glisser-déposer */
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 18px;
@@ -949,6 +1045,41 @@ main {
 
 .inventory-item {
   position: relative;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.inventory-item img {
+  -webkit-user-drag: none;
+}
+
+/* Une fois rangées, les cartes ne rejouent plus leur animation d'apparition quand elles bougent. */
+.inventory-grid.sorted .reveal-card {
+  animation: none;
+}
+
+.inventory-grid.is-dragging,
+.inventory-grid.is-dragging .inventory-item {
+  cursor: grabbing;
+}
+
+/* Carte saisie : elle suit le pointeur (transform posé par le code) et flotte au-dessus. */
+.inventory-item.dragging {
+  will-change: transform;
+}
+
+.inventory-item .champion-card {
+  transition: box-shadow 180ms ease;
+}
+
+.inventory-item.dragging .champion-card {
+  box-shadow: 0 22px 44px rgb(0 0 0 / 0.38);
+}
+
+.inventory-item.dragging .delete-champion {
+  opacity: 0;
 }
 
 .champion-card.compact .card-copy {
@@ -5863,6 +5994,65 @@ body.wheel-result-open #root {
 
 
 
+
+/* Capturé en version shiny : illustration aux couleurs décalées (comme dans l'inventaire), cadre
+   irisé au lieu d'argenté, pastille ✨ et date du premier shiny. */
+.lodex-grid > li.shiny .lodex-art img {
+  filter: hue-rotate(150deg) saturate(1.35) brightness(1.05);
+}
+
+.lodex-grid > li.shiny .lodex-art {
+  border-color: #fff3b0;
+}
+
+.lodex-grid > li.shiny .lodex-art::after {
+  content: "✨";
+  background: linear-gradient(135deg, #ffe680, #9ef0ff 50%, #f7a8ff);
+  font-size: 10px;
+}
+
+.lodex-grid > li.caught.shiny .lodex-card::before {
+  background:
+    linear-gradient(
+      115deg,
+      transparent 40%,
+      rgba(255, 255, 255, 0.95) 48%,
+      #ffffff 50%,
+      rgba(255, 255, 255, 0.95) 52%,
+      transparent 60%
+    ),
+    linear-gradient(
+      135deg,
+      #ffe680 0%,
+      #9ef0ff 20%,
+      #f7a8ff 40%,
+      #ffe680 60%,
+      #9ef0ff 80%,
+      #f7a8ff 100%
+    );
+  background-size:
+    250% 250%,
+    100% 100%;
+  background-repeat: no-repeat;
+}
+
+.lodex-grid > li.caught.shiny .lodex-card {
+  box-shadow:
+    inset 0 0 0 2px var(--frame),
+    inset 0 0 0 3px rgba(0, 0, 0, 0.6),
+    0 0 12px rgba(247, 200, 255, 0.6),
+    0 6px 16px rgb(var(--shadow-rgb) / 0.22);
+}
+
+.lodex-head .lodex-shiny-mark {
+  font-size: inherit;
+  letter-spacing: 0;
+  opacity: 1;
+}
+
+.lodex-text .lodex-shiny-date {
+  color: #9a4fb0;
+}
 
 .lodex-card footer {
   display: flex;

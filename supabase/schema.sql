@@ -121,7 +121,8 @@ insert into public.game_settings (key, value, description) values
   ('wheel_spins',        1,    'Lancers de roue après une victoire (entier, 1 à 10).'),
   ('mvp_wheel_spins',    2,    'Lancers de roue après une victoire MVP (entier, 1 à 10).'),
   ('streak_for_reward',  3,    'Victoires d''affilée pour gagner un champion aléatoire (entier, 1 à 50).'),
-  ('item_drop_percent',  25,   'Chance de trouver un objet après une victoire, en % ; une victoire MVP ou ACE en donne toujours un (0 à 100).')
+  ('item_drop_percent',  25,   'Chance de trouver un objet après une victoire, en % ; une victoire MVP ou ACE en donne toujours un (0 à 100).'),
+  ('shiny_percent',      1,    'Chance qu''un champion capturé (roue ou série de victoires) soit shiny, en % (0 à 100).')
 on conflict (key) do nothing;
 
 -- Objets à trouver après les victoires (sac d'objets de la run), modifiables dans
@@ -129,9 +130,13 @@ on conflict (key) do nothing;
 -- l'application. Une ligne invalide est ignorée (avertissement dans la console) ; si la table est
 -- vide ou illisible, le catalogue par défaut du code (src/items.ts) est utilisé.
 --   id          : identifiant stable, gardé dans le sac des joueurs : ne pas le renommer.
---   effect      : 'fatigue' ou 'boredom' (un autre effet demande d'être codé dans src/items.ts).
+--   effect      : 'fatigue', 'boredom', 'capture' ou 'shiny' (un autre effet demande d'être codé
+--                 dans src/items.ts). 'capture' : ball, activée pour la prochaine partie.
+--                 'shiny' : potion activée pour le prochain champion obtenu.
 --   amount      : quantité retirée de la jauge (entier, 1 à 30) ; vide (null) : remet la jauge à 0.
 --                 Un champion épuisé n'est rétabli que si sa fatigue retombe à 0.
+--                 Ball : % de capture ajouté à la roue de la partie (1 à 100) ; vide (null) : 100 %.
+--                 Potion shiny : % de chance shiny ajouté (1 à 100) ; vide (null) : shiny assuré.
 --   weight      : chance relative d'être l'objet trouvé (0 : ne tombe plus, mais reste utilisable).
 --   enabled     : false retire l'objet du jeu, y compris des sacs (sans le supprimer).
 --   sort        : ordre d'affichage dans le sac.
@@ -143,13 +148,21 @@ create table if not exists public.game_items (
   name text not null,
   icon text not null default '🎁',
   description text not null default '',
-  effect text not null check (effect in ('fatigue', 'boredom')),
-  amount integer check (amount between 1 and 30),
+  effect text not null,
+  amount integer,
   weight numeric not null default 1 check (weight >= 0),
   enabled boolean not null default true,
   sort integer not null default 0,
   updated_at timestamptz not null default now()
 );
+
+-- Contraintes refaites à part pour mettre à jour une table déjà créée (ajout des balls).
+alter table public.game_items drop constraint if exists game_items_effect_check;
+alter table public.game_items add constraint game_items_effect_check
+  check (effect in ('fatigue', 'boredom', 'capture', 'shiny'));
+alter table public.game_items drop constraint if exists game_items_amount_check;
+alter table public.game_items add constraint game_items_amount_check
+  check (amount between 1 and case when effect in ('capture', 'shiny') then 100 else 30 end);
 
 alter table public.game_items enable row level security;
 
@@ -165,5 +178,9 @@ create trigger game_items_touch before update on public.game_items
 insert into public.game_items (id, name, icon, description, effect, amount, weight, sort) values
   ('potion', 'Potion de repos',   '🧪', 'Fatigue −3. Un champion épuisé n''est rétabli que si sa fatigue retombe à 0.', 'fatigue', 3,    55, 1),
   ('remedy', 'Remède anti-ennui', '🍬', 'Ennui remis à 0 : le champion ne pense plus à s''enfuir.',                    'boredom', null, 30, 2),
-  ('elixir', 'Élixir de vigueur', '⚗️', 'Fatigue remise à 0 : même épuisé, le champion peut de nouveau être joué.',    'fatigue', null, 15, 3)
+  ('elixir', 'Élixir de vigueur', '⚗️', 'Fatigue remise à 0 : même épuisé, le champion peut de nouveau être joué.',    'fatigue', null, 15, 3),
+  ('superball',          'Super Ball',            '🔵', 'Prochaine partie : +10 % de capture sur la roue, victoire ou défaite.',                     'capture', 10,   10, 4),
+  ('masterball',         'Master Ball',           '🟣', 'Prochaine partie : +30 % de capture sur la roue, victoire ou défaite.',                     'capture', 30,   4,  5),
+  ('overmegabrokenball', 'Over Mega Broken Ball', '🌈', 'Prochaine partie : 100 % de capture, la roue ne peut plus tomber sur « Dans le cul ».', 'capture', null, 1,  6),
+  ('shinypotion',        'Potion chromatique',    '🌟', 'Prochain champion obtenu (roue ou série de victoires) : +20 % de chance d''être shiny.',     'shiny',   20,   5,  7)
 on conflict (id) do nothing;
