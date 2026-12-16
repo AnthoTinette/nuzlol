@@ -210,6 +210,72 @@ function itemDropOf(match: MatchSummary, boost = 0): string | null {
   return null;
 }
 
+// ---------- Moula (pièces d'or) ----------
+// Gagnée à chaque partie comptée, selon la note de fin de partie (sur 100) : note ÷ 3, arrondie
+// au supérieur. Une partie sans note ne rapporte rien. Gardée d'une run à l'autre, comme le sac.
+function moulaOf(match: MatchSummary): number {
+  const rating = match.rating;
+  if (!rating) return 0;
+  const score = rating.scale === 100 ? rating.score : rating.score * 10;
+  return Math.max(Math.ceil(score / 3), 0);
+}
+
+const formatMoula = (value: number) => value.toLocaleString("fr-FR");
+
+// Pièce d'or de la moula : disque doré frappé d'un « M ».
+function MoulaCoin({ size = 28 }: { size?: number }) {
+  return (
+    <svg className="moula-coin" viewBox="0 0 32 32" width={size} height={size} aria-hidden="true">
+      <defs>
+        <linearGradient id="moula-gold" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#fff1b0" />
+          <stop offset="0.45" stopColor="#f0b93a" />
+          <stop offset="1" stopColor="#9a6410" />
+        </linearGradient>
+      </defs>
+      <circle cx="16" cy="16" r="15" fill="url(#moula-gold)" stroke="#6b4508" strokeWidth="1.2" />
+      <circle cx="16" cy="16" r="11.5" fill="none" stroke="#7a520e" strokeWidth="1" strokeDasharray="1.6 1.4" />
+      <path
+        d="M10 21.5 V 10.5 L 16 17 L 22 10.5 V 21.5"
+        fill="none"
+        stroke="#6b4508"
+        strokeWidth="2.6"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
+      <path d="M7 11 A 10 10 0 0 1 13 6.5" fill="none" stroke="#fff" strokeWidth="1.4" strokeLinecap="round" opacity="0.7" />
+    </svg>
+  );
+}
+
+// ---------- Marchand ----------
+// Il apparaît toutes les MERCHANT_EVERY parties comptées et propose MERCHANT_OFFERS objets
+// différents, tirés selon leur poids (un objet qui ne tombe plus n'est pas vendu). Chaque offre
+// s'achète une fois, en moula. Il repart à la partie comptée suivante.
+const MERCHANT_EVERY = 5;
+const MERCHANT_OFFERS = 5;
+type Merchant = { at: number; offers: { item: string; sold?: boolean }[] };
+
+// Le marchand rachète les objets du sac à moindre coût : la moitié de leur prix, au moins 1 moula.
+const MERCHANT_BUYBACK = 0.5;
+const sellPriceOf = (item: ItemDef) => Math.max(Math.floor(item.price * MERCHANT_BUYBACK), 1);
+
+function drawMerchantOffers(): Merchant["offers"] {
+  const pool = ITEMS.filter((item) => item.weight > 0);
+  const offers: Merchant["offers"] = [];
+  while (offers.length < MERCHANT_OFFERS && pool.length) {
+    const total = pool.reduce((sum, item) => sum + item.weight, 0);
+    let roll = Math.random() * total;
+    const index = Math.max(
+      pool.findIndex((item) => (roll -= item.weight) < 0),
+      0,
+    );
+    offers.push({ item: pool[index].id });
+    pool.splice(index, 1);
+  }
+  return offers;
+}
+
 function addItems(bag: ItemBag | undefined, items: string[]): ItemBag {
   const next = { ...(bag ?? {}) };
   for (const id of items) next[id] = (next[id] ?? 0) + 1;
@@ -305,6 +371,7 @@ function Icon({
   name:
     | "dice"
     | "archive"
+    | "satchel"
     | "spark"
     | "plus"
     | "check"
@@ -332,6 +399,15 @@ function Icon({
     archive: (
       <>
         <path d="M4 7.5h16v12H4zM3 4.5h18v3H3zM9 11h6" />
+      </>
+    ),
+    // Besace en cuir : rabat à boucle et longue lanière en travers (sac d'objets).
+    satchel: (
+      <>
+        <path d="M4.5 11.5 15.5 2.6c2.4-1.9 4.5-.6 4.5 2.4v6.5" strokeWidth="1.5" />
+        <path d="M4 10.5h16a1.5 1.5 0 0 1 1.5 1.5v7a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-7A1.5 1.5 0 0 1 4 10.5Z" />
+        <path d="M2.5 12.5v2.2c2.8 2 6.1 2.9 9.5 2.9s6.7-.9 9.5-2.9v-2.2" />
+        <path d="M10.6 16.2h2.8v3h-2.8z" />
       </>
     ),
     spark: (
@@ -1808,6 +1884,9 @@ function ChampionWheel({
   // Le carrousel affiche la roue, ou l'échantillon du tirage du remplaçant jusqu'à la prochaine
   // action sur la roue (lancer, ajout, retrait, réglage des chances).
   const [carouselMode, setCarouselMode] = useState<"wheel" | "substitute">("wheel");
+  // Ball Sac ou Spray n' Pray en attente : la roue est cachée, seule la liste des champions compte
+  // (le tirage d'un remplaçant, lui, reste visible).
+  const hideWheel = (pickMode || repelMode) && carouselMode !== "substitute";
   // Affichage choisi par le joueur : carrousel ou roue standard (gardé sur son compte).
   const [wheelStyle, setWheelStyle] = useState<WheelStyle>(loadWheelStyle);
   useEffect(() => {
@@ -2047,8 +2126,6 @@ function ChampionWheel({
   // restants, au prorata de leur part (« Dans le cul » garde la sienne).
   function repelChampion(entry: WheelEntry) {
     if (!spins?.repel || spins.used > 0 || spinning || !entry.champion) return;
-    if (!window.confirm(`Repousser ${entry.name} ? Ses chances seront partagées entre les autres champions.`))
-      return;
     setEntries((current) => {
       const others = current.filter((other) => other.champion && other.id !== entry.id);
       if (!others.length) return current;
@@ -2194,7 +2271,7 @@ function ChampionWheel({
           </div>
           <h1>La roue</h1>
           <p>
-            Que le chance soit avec toi !
+            Que la chance soit avec toi !
           </p>
         </div>
       </header>
@@ -2371,6 +2448,7 @@ function ChampionWheel({
             >
               {listHidden ? "Afficher les paramètres" : "Masquer les paramètres"}
             </button>
+            {!hideWheel && (
             <div className="wheel-modes wheel-style-toggle" role="group" aria-label="Affichage du tirage">
               {(
                 [
@@ -2389,8 +2467,9 @@ function ChampionWheel({
                 </button>
               ))}
             </div>
+            )}
           </div>
-          <div className="wheel-carousel-anchor" ref={carouselRef}>
+          <div className={`wheel-carousel-anchor${hideWheel ? " is-hidden" : ""}`} ref={carouselRef}>
             {carouselMode === "substitute" ? (
               <Spinner
                 entries={subEntries}
@@ -2419,7 +2498,7 @@ function ChampionWheel({
           {repelMode && (
             <div className="wheel-pick wheel-repel" role="group" aria-label="Repousser un champion">
               <p className="wheel-pick-title">
-                <img src={`${import.meta.env.BASE_URL}items/praynspray.svg`} alt="" width={36} height={36} />
+                <img src={`${import.meta.env.BASE_URL}items/praynspray.svg`} alt="" width={56} height={56} />
                 <span>
                   <strong>Spray n' Pray</strong> · repousse un champion : ses chances vont aux autres.
                   Perdu si tu lances la roue sans l'utiliser.
@@ -2449,7 +2528,7 @@ function ChampionWheel({
           {pickMode ? (
             <div className="wheel-pick" role="group" aria-label="Capture au choix">
               <p className="wheel-pick-title">
-                <img src={`${import.meta.env.BASE_URL}items/ballsac.svg`} alt="" width={36} height={36} />
+                <img src={`${import.meta.env.BASE_URL}items/ballsac.svg`} alt="" width={56} height={56} />
                 <span>
                   <strong>Ball Sac</strong> · pas de roue : choisis le champion à capturer.
                 </span>
@@ -2870,7 +2949,14 @@ function updateWheelFromMatches(
   ball?: { def: ItemDef; at: number },
   // Répulsif actif : consommé comme une ball, par la première partie jouée après son activation.
   repel?: { def: ItemDef; at: number },
-): { notice: WheelNotice | null; ballUsed: boolean; repelUsed: boolean } {
+): {
+  notice: WheelNotice | null;
+  ballUsed: boolean;
+  repelUsed: boolean;
+  // Partie qui a consommé la ball / le répulsif (récap de fin de partie).
+  ballMatch?: string;
+  repelMatch?: string;
+} {
   const seen = loadSeenMatches();
   try {
     const ids = [...new Set([...matches.map((match) => match.id), ...(seen ?? [])])];
@@ -2917,10 +3003,16 @@ function updateWheelFromMatches(
   // Ball : n'importe quelle nouvelle partie jouée après son activation la consomme.
   const ballUsed = Boolean(ball) && newMatches.some((match) => match.playedAt > ball!.at);
   const repelUsed = Boolean(repel) && newMatches.some((match) => match.playedAt > repel!.at);
-  if (!latest) return { notice: null, ballUsed, repelUsed };
+  // Partie à laquelle l'objet est rattaché : celle dont il remplit la roue, sinon la première
+  // jouée après son activation (consommé sans effet).
+  const firstAfter = (at: number) =>
+    newMatches.filter((match) => match.playedAt > at).sort((a, b) => a.playedAt - b.playedAt)[0]?.id;
+  const applied = ball && latest && latest.playedAt > ball.at ? ball.def : undefined;
+  const repelApplied = repel && latest && latest.playedAt > repel.at ? repel.def : undefined;
+  const ballMatch = ballUsed ? (applied ? latest!.id : firstAfter(ball!.at)) : undefined;
+  const repelMatch = repelUsed ? (repelApplied ? latest!.id : firstAfter(repel!.at)) : undefined;
+  if (!latest) return { notice: null, ballUsed, repelUsed, ballMatch, repelMatch };
 
-  const applied = ball && latest.playedAt > ball.at ? ball.def : undefined;
-  const repelApplied = repel && latest.playedAt > repel.at ? repel.def : undefined;
   const notice = fillWheelFromMatch(latest, catalog, applied, repelApplied);
   if (notice && repelUsed && !repelApplied && repel) {
     notice.lines.unshift(
@@ -2933,7 +3025,7 @@ function updateWheelFromMatches(
       `${ball.def.icon} ${ball.def.name} utilisée, mais sans effet : ta dernière partie ne remplit pas la roue.`,
     );
   }
-  return { notice, ballUsed, repelUsed };
+  return { notice, ballUsed, repelUsed, ballMatch, repelMatch };
 }
 
 // Remplit la roue avec les stats d'une partie et règle les lancers (bonus si MVP ou ACE). Sert après une
@@ -4160,6 +4252,13 @@ type CurrentRun = {
   activeRepel?: { item: string; at: number };
   // Aspirateur (Dyson) activé : parties comptées qu'il lui reste.
   activeLoot?: { item: string; at: number; left: number };
+  // Moula (pièces d'or) du joueur.
+  moula?: number;
+  // Parties comptées depuis le dernier passage du marchand, et le marchand présent (s'il y en a un).
+  merchantGames?: number;
+  merchant?: Merchant;
+  // Passages du marchand pendant cette run : date de la partie qui l'a fait venir (graphique).
+  merchantVisits?: number[];
   // Ordre des objets dans le sac, rangé par glisser-déposer (absent : ordre du catalogue).
   itemOrder?: string[];
   // Parties qui ont déjà donné leur objet (les plus récentes) : une partie ne donne jamais
@@ -4265,6 +4364,9 @@ const keepBag = (current: CurrentRun): Partial<CurrentRun> => ({
   activeBribe: current.activeBribe,
   activeRepel: current.activeRepel,
   activeLoot: current.activeLoot,
+  moula: current.moula,
+  merchantGames: current.merchantGames,
+  merchant: current.merchant,
   itemOrder: current.itemOrder,
   droppedMatches: current.droppedMatches,
 });
@@ -4720,12 +4822,20 @@ function RunScoreChart({
   events,
   milestones,
   score,
+  merchantVisits = [],
+  nextMerchantIn,
+  merchantHere = false,
 }: {
   startedAt: number | null;
   curve: ScorePoint[];
   events: TimelineEvent[];
   milestones: Milestone[];
   score: number; // score actuel, affiché au bout de la courbe
+  // Marchand : parties qui l'ont fait venir (dates), parties avant son prochain passage (repère
+  // en pointillés au-delà de la dernière partie), et s'il est là en ce moment.
+  merchantVisits?: number[];
+  nextMerchantIn?: number;
+  merchantHere?: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -4797,12 +4907,31 @@ function RunScoreChart({
 
   const points = buildChartPoints(startedAt, curve, score);
   const last = points.length - 1;
-  const baseStep = Math.max(width - 2 * CHART_PAD_X, 120) / Math.max(last, 1);
+  // Parties à venir montrées après la dernière : jusqu'au prochain passage du marchand.
+  const ahead = !merchantHere && nextMerchantIn && last > 0 ? nextMerchantIn : 0;
+  const baseStep = Math.max(width - 2 * CHART_PAD_X, 120) / Math.max(last + ahead, 1);
   const maxZoom = Math.max(1, CHART_MAX_STEP / baseStep);
   const step = baseStep * Math.min(zoom, maxZoom);
   const xOf = (index: number) => CHART_PAD_X + index * step;
   const indexOf = (x: number) => (x - CHART_PAD_X) / step;
-  const contentWidth = Math.max(width, 2 * CHART_PAD_X + last * step);
+  const contentWidth = Math.max(width, 2 * CHART_PAD_X + (last + ahead) * step);
+  // Passages du marchand : rattachés à la partie qui l'a fait venir.
+  const merchantAt = new Set(
+    merchantVisits.flatMap((at) => {
+      const index = points.findIndex((point, i) => i > 0 && point.at === at);
+      return index > 0 ? [index] : [];
+    }),
+  );
+  const merchantMarks = [
+    ...[...merchantAt].map((index) => ({
+      key: `merchant-${index}`,
+      x: xOf(index),
+      future: false,
+      here: merchantHere && index === Math.max(...merchantAt),
+    })),
+    ...(ahead ? [{ key: "merchant-next", x: xOf(last + ahead), future: true, here: false }] : []),
+  ];
+  const merchantSrc = `${import.meta.env.BASE_URL}merchant.png`;
 
   // Ordonnée : de 0 à la centaine au-dessus du meilleur score.
   const top = Math.max(...points.map((point) => point.points), score);
@@ -5164,7 +5293,50 @@ function RunScoreChart({
                   className="score-chart-milestone"
                 />
               ))}
+              {/* Passages du marchand : trait doré (pointillés pour le prochain). */}
+              {merchantMarks.map((mark) => (
+                <line
+                  key={`${mark.key}-line`}
+                  x1={mark.x}
+                  x2={mark.x}
+                  y1={CHART_PAD_TOP + 14}
+                  y2={CHART_PAD_TOP + chartHeight}
+                  className={`score-chart-merchant${mark.future ? " future" : ""}`}
+                />
+              ))}
               </g>
+              <defs>
+                <clipPath id={`${clipId}-round`} clipPathUnits="objectBoundingBox">
+                  <circle cx={0.5} cy={0.5} r={0.5} />
+                </clipPath>
+              </defs>
+              {merchantMarks.map((mark) => (
+                <g
+                  key={mark.key}
+                  className={`score-chart-merchant-badge${mark.future ? " future" : ""}${mark.here ? " here" : ""}`}
+                >
+                  <circle cx={mark.x} cy={CHART_PAD_TOP + 12} r={13} />
+                  <image
+                    href={merchantSrc}
+                    x={mark.x - 12}
+                    y={CHART_PAD_TOP}
+                    width={24}
+                    height={24}
+                    clipPath={`url(#${clipId}-round)`}
+                    preserveAspectRatio="xMidYMin slice"
+                  />
+                  {mark.future && (
+                    <text x={mark.x} y={CHART_PAD_TOP + 38} className="score-chart-merchant-label">
+                      dans {ahead} partie{ahead > 1 ? "s" : ""}
+                    </text>
+                  )}
+                  {mark.here && (
+                    <text x={mark.x} y={CHART_PAD_TOP + 38} className="score-chart-merchant-label">
+                      il est là !
+                    </text>
+                  )}
+                </g>
+              ))}
               {points.map((point, index) =>
                 point.game && (point.game === 1 || point.game % gameEvery === 0) ? (
                   <text
@@ -5219,6 +5391,7 @@ function RunScoreChart({
                   </span>
                 )}
                 {reachedAt.has(tip) && <span>Palier de {reachedAt.get(tip)} atteint</span>}
+                {merchantAt.has(tip) && <span className="merchant">🛒 Le marchand est passé</span>}
                 {hovered.reconstructed && <em>Score reconstitué, approximatif</em>}
                 {hoveredEvents.map((event) => (
                   <span
@@ -5425,6 +5598,7 @@ function DashboardPage({
   reconstruct,
   onReconstruct,
   dex,
+  onOpenMerchant,
 }: {
   run: RunState;
   log: RunLog;
@@ -5441,8 +5615,12 @@ function DashboardPage({
     | { status: "done" | "error"; message: string }
     | null;
   onReconstruct: () => void;
+  onOpenMerchant: () => void;
 }) {
   const { current, history } = log;
+  // Marchand : parties comptées depuis son dernier passage, et celles qu'il reste avant le suivant.
+  const merchantDone = Math.min(current.merchantGames ?? 0, MERCHANT_EVERY - 1);
+  const merchantIn = MERCHANT_EVERY - merchantDone;
   const timeline = run.started ? buildTimeline(current, inventory) : [];
   const { players, error: rankingError } = useLeaderboard();
   // L'historique enregistré change à chaque synchro (historyVersion).
@@ -5531,6 +5709,7 @@ function DashboardPage({
           <span className="legend win">Victoire</span>
           <span className="legend loss">Défaite</span>
           <span className="legend milestone">Palier de {POINTS_MILESTONE}</span>
+          <span className="legend merchant">Marchand</span>
           <span className="legend capture">
             {arrivals} arrivée{arrivals > 1 ? "s" : ""}
           </span>
@@ -5567,6 +5746,9 @@ function DashboardPage({
             events={timeline}
             milestones={current.milestones ?? []}
             score={current.points ?? 0}
+            merchantVisits={current.merchantVisits}
+            nextMerchantIn={merchantIn}
+            merchantHere={Boolean(current.merchant)}
           />
         )}
       </section>
@@ -5577,17 +5759,6 @@ function DashboardPage({
           <strong>
             {run.started ? (current.points ?? 0) : "–"}
             <small> · record {bestScore}</small>
-          </strong>
-        </div>
-        <div>
-          <span>Parties comptées</span>
-          <strong>{run.started ? (current.games ?? 0) : "–"}</strong>
-        </div>
-        <div>
-          <span>Série de victoires</span>
-          <strong>
-            {run.started ? (current.winStreak ?? 0) : "–"}
-            {run.started && current.streakReward && <small> · tirage gagné</small>}
           </strong>
         </div>
         <div>
@@ -5616,6 +5787,61 @@ function DashboardPage({
             {myDexIndex >= 0 && ` · ${myDexIndex + 1}${myDexIndex === 0 ? "er" : "e"} au classement`}
           </em>
         </button>
+        <div>
+          <span>Parties comptées</span>
+          <strong>{run.started ? (current.games ?? 0) : "–"}</strong>
+        </div>
+        {/* Moula du joueur : pièces d'or gagnées à chaque partie (note ÷ 3), gardées entre les runs. */}
+        <div
+          className="dashboard-moula"
+          title="Moula : à chaque partie comptée, ta note de fin de partie ÷ 3 (arrondie au supérieur)"
+        >
+          <span>Moula</span>
+          <strong>
+            <MoulaCoin size={26} />
+            {formatMoula(current.moula ?? 0)}
+          </strong>
+        </div>
+        {/* Prochain passage du marchand : une case par partie comptée ; cliquable quand il est là. */}
+        {current.merchant ? (
+          <button
+            className="dashboard-dex dashboard-merchant here"
+            onClick={onOpenMerchant}
+            title="Ouvrir la boutique du marchand"
+          >
+            <span>Marchand</span>
+            <strong>Il est là !</strong>
+            <i className="merchant-pips" aria-hidden="true">
+              {Array.from({ length: MERCHANT_EVERY }, (_, step) => (
+                <b key={step} className="on" />
+              ))}
+            </i>
+          </button>
+        ) : (
+          <div
+            className="dashboard-dex dashboard-merchant"
+            title={`Le marchand passe toutes les ${MERCHANT_EVERY} parties comptées`}
+          >
+            <span>Marchand</span>
+            <strong>
+              <small>dans </small>
+              {merchantIn}
+              <small> partie{merchantIn > 1 ? "s" : ""}</small>
+            </strong>
+            <i
+              className="merchant-pips"
+              role="img"
+              aria-label={`${merchantDone} partie${merchantDone > 1 ? "s" : ""} sur ${MERCHANT_EVERY}`}
+            >
+              {Array.from({ length: MERCHANT_EVERY }, (_, step) => (
+                <b key={step} className={step < merchantDone ? "on" : ""} />
+              ))}
+            </i>
+            <em>
+              {merchantIn === 1 ? "Il arrive après ta prochaine partie" : `${merchantDone}/${MERCHANT_EVERY} parties jouées`}
+            </em>
+          </div>
+        )}
       </div>
 
       <div className="dashboard-grid">
@@ -6019,6 +6245,7 @@ type SyncOutcome = {
   drops: { item: string; badge?: SpinBadge; matchId: string; win: boolean }[]; // un objet au plus par partie, dans l'ordre
   games: SyncGame[]; // récap de chaque partie comptée, dans l'ordre
   lootUsed: number; // parties comptées avec l'aspirateur (Dyson) actif
+  moula: number; // moula gagnée sur ces parties
 };
 
 // Une partie comptée par la synchro, pour le récap de fin de synchro.
@@ -6031,6 +6258,8 @@ type SyncGame = {
   levelTo?: number; // nouveau niveau du champion joué (victoire)
   departed: { name: string; reason: FledChampion["reason"] }[]; // champions partis à la fin de la partie
   drop?: string; // objet trouvé
+  moula: number; // moula gagnée sur cette partie
+  used?: string[]; // objets activés consommés par cette partie (ball, Spray n' Pray, MVP, Dyson)
 };
 
 // Rejoue les parties dans l'ordre : chaque champion présent à la fin d'une partie qu'il n'a pas
@@ -6045,9 +6274,10 @@ function applyMatches(
   },
   // Aspirateur actif (Dyson) : chance d'objet `percent` pour les `left` prochaines parties
   // comptées, jouées après son activation.
-  loot?: { at: number; left: number; percent: number },
+  loot?: { at: number; left: number; percent: number; item?: string },
 ): SyncOutcome {
   let lootUsed = 0;
+  let moula = 0;
   let { winStreak, streakReward } = streakBefore;
   let rewardEarned = false;
   const matches = history.matches;
@@ -6110,6 +6340,8 @@ function applyMatches(
     const boosted = Boolean(loot) && match.playedAt > loot!.at && lootUsed < loot!.left;
     if (boosted) lootUsed += 1;
     const drop = itemDropOf(match, boosted ? loot!.percent : 0);
+    const earned = moulaOf(match);
+    moula += earned;
     if (drop && !drops.some((found) => found.matchId === match.id))
       drops.push({
         item: drop,
@@ -6200,6 +6432,8 @@ function applyMatches(
         .filter((item) => item.at === match.playedAt)
         .map((item) => ({ name: item.champion.name, reason: item.reason })),
       drop: drops.find((found) => found.matchId === match.id)?.item,
+      moula: earned,
+      ...(boosted && loot?.item ? { used: [loot.item] } : {}),
     });
     if (!team.length) break;
   }
@@ -6227,6 +6461,7 @@ function applyMatches(
     drops,
     games,
     lootUsed,
+    moula,
   };
 }
 
@@ -6405,6 +6640,24 @@ const activeEffect = (item: ItemDef) =>
       ? `${item.amount === null ? "MVP ou ACE assuré" : `+${bribeBonus(item)} points sur ta note`} à la fin de ta prochaine partie`
       : `${item.amount === null ? "shiny assuré" : `+${shinyBonus(item)} % de chance shiny`} pour le prochain champion obtenu (roue ou série de victoires)`;
 
+// Effet d'un objet activé sur la partie qui l'a consommé (récap de fin de partie).
+const usedEffect = (item: ItemDef) =>
+  isLoot(item)
+    ? `${lootPercent(item)} % de chance de trouver un objet`
+    : isRepel(item)
+      ? "un champion à repousser de la roue"
+      : isPickBall(item)
+        ? "capture au choix, sans roue"
+        : isBall(item)
+          ? item.amount === null
+            ? "capture assurée sur la roue"
+            : `+${ballBonus(item)} % de capture sur la roue`
+          : isBribe(item)
+            ? item.amount === null
+              ? "MVP ou ACE assuré"
+              : `+${bribeBonus(item)} points sur la note`
+            : "utilisé";
+
 // Bandeau des objets activés, sur toutes les pages, juste sous l'en-tête : une ligne par effet en
 // cours (ball pour la prochaine partie, potion shiny pour le prochain champion).
 // Bandeau « actif » du Dyson : sa chance d'objet et les parties qu'il lui reste.
@@ -6421,33 +6674,46 @@ function ActiveItemsStrip({
   ids,
   notes = {},
   onOpenBag,
+  children,
 }: {
   ids: (string | undefined)[];
   notes?: Record<string, string>;
   onOpenBag: () => void;
+  children?: React.ReactNode; // autres annonces (marchand)
 }) {
   const actives = ids.flatMap((id) => {
     const def = id ? itemDef(id) : undefined;
     return def ? [def] : [];
   });
-  if (!actives.length) return null;
+  if (!actives.length && !children) return null;
   return (
     <div className="active-strip" role="status" aria-label="Objets actifs">
-      {actives.map((item) => (
-        <p className={`item-active ${itemKind(item)}`} key={item.id}>
-          <span className="item-active-icon" aria-hidden="true">
-            <ItemIcon item={item} size={34} />
-          </span>
-          <span className="item-active-text">
-            <small>Actif</small>
-            <strong>{item.name}</strong> ·{" "}
-            {notes[item.id] ?? activeEffect(item)}
-          </span>
-          <button type="button" className="item-active-link" onClick={onOpenBag}>
-            Voir le sac
-          </button>
-        </p>
-      ))}
+      {/* Objets activés : leurs images sur une seule ligne, le détail au survol. */}
+      {actives.length > 0 && (
+        <div className="active-chips">
+          <small className="active-chips-label">Actifs</small>
+          <ul>
+            {actives.map((item) => (
+              <li key={item.id} className={`active-chip ${itemKind(item)}`}>
+                <button
+                  type="button"
+                  onClick={onOpenBag}
+                  aria-label={`${item.name} actif : ${notes[item.id] ?? activeEffect(item)}. Voir le sac`}
+                >
+                  <ItemIcon item={item} size={38} title="" />
+                </button>
+                <span className="active-chip-tip" role="tooltip">
+                  <small className={`item-rarity rarity-${item.rarity}`}>{RARITY_LABELS[item.rarity]}</small>
+                  <strong>{item.name}</strong>
+                  <span>{notes[item.id] ?? activeEffect(item)}</span>
+                  <em>Clique pour voir le sac</em>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {children}
     </div>
   );
 }
@@ -6637,11 +6903,12 @@ function useDragSort(order: string[], onMove: (id: string, overId: string) => vo
 }
 
 // Image (ou emoji) d'un objet, entourée d'un liseré à la couleur de sa rareté.
-function ItemIcon({ item, size }: { item: ItemDef; size: number }) {
+// `title` : infobulle native (la rareté par défaut ; "" quand une infobulle maison la remplace).
+function ItemIcon({ item, size, title }: { item: ItemDef; size: number; title?: string }) {
   return (
     <span
       className={`item-frame rarity-${item.rarity}`}
-      title={RARITY_LABELS[item.rarity]}
+      title={title ?? RARITY_LABELS[item.rarity]}
     >
       {ITEM_IMAGES.has(item.id) ? (
         <img
@@ -6836,7 +7103,7 @@ function ItemBagPanel({
           title={open ? "Cacher le sac" : "Afficher le sac"}
         >
           <span className="item-bag-badge" aria-hidden="true">
-            <Icon name="archive" size={20} />
+            <img src={`${import.meta.env.BASE_URL}satchel.svg`} alt="" width={44} height={44} />
           </span>
           <span>
             <span className="eyebrow">SAC D'OBJETS</span>
@@ -6931,6 +7198,206 @@ function ItemBagPanel({
         />
       )}
     </section>
+  );
+}
+
+// Répliques du marchand : à son arrivée (une par passage), après un achat, et quand il n'a plus rien.
+const MERCHANT_GREETINGS = [
+  "Approche, approche ! Que des objets d'origine… presque contrôlée.",
+  "Tout est garanti… jusqu'à ce que tu sortes de la boutique.",
+  "Ta moula sent bon d'ici. Fais-la tourner !",
+  "Je ne reste pas longtemps : une partie, et je reprends la route.",
+  "Prix d'ami. Enfin, d'ami de passage.",
+];
+const MERCHANT_THANKS = [
+  "Excellent choix ! Pas de remboursement, évidemment.",
+  "Hé hé… tu ne le regretteras pas. Probablement.",
+  "Un plaisir de faire affaire avec toi !",
+];
+
+// Boutique du marchand : son portrait et sa réplique, la bourse du joueur, puis ses offres sur
+// une étagère (image à la rareté, prix en moula, tampon « Vendu »).
+function MerchantDialog({
+  merchant,
+  moula,
+  bag,
+  order,
+  onBuy,
+  onSell,
+  onClose,
+}: {
+  merchant: Merchant;
+  moula: number;
+  bag: ItemBag; // sac du joueur, pour l'onglet « Vendre »
+  order?: string[]; // ordre rangé du sac
+  onBuy: (index: number) => void;
+  onSell: (item: string) => void;
+  onClose: () => void;
+}) {
+  const [tab, setTab] = useState<"buy" | "sell">("buy");
+  // Objets du sac, dans l'ordre rangé par le joueur.
+  const rank = (id: string) => {
+    const index = order?.indexOf(id) ?? -1;
+    return index < 0 ? Infinity : index;
+  };
+  const owned = ITEMS.filter((item) => (bag[item.id] ?? 0) > 0)
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => rank(a.item.id) - rank(b.item.id) || a.index - b.index)
+    .map(({ item }) => item);
+  const ownedCount = owned.reduce((sum, item) => sum + (bag[item.id] ?? 0), 0);
+  const [line, setLine] = useState(
+    () => MERCHANT_GREETINGS[Math.floor(stableRandom(String(merchant.at)) * MERCHANT_GREETINGS.length)],
+  );
+  const left = merchant.offers.filter((offer) => !offer.sold).length;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  function sell(item: ItemDef) {
+    onSell(item.id);
+    setLine(
+      `${item.name} ? Hmm… je t'en donne ${formatMoula(sellPriceOf(item))}, et c'est déjà généreux.`,
+    );
+  }
+
+  function buy(index: number) {
+    onBuy(index);
+    setLine(
+      left <= 1
+        ? "Tu as tout raflé ! Je n'ai plus qu'à refaire mon stock."
+        : MERCHANT_THANKS[Math.floor(Math.random() * MERCHANT_THANKS.length)],
+    );
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal merchant-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="merchant-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+
+        <header className="merchant-head">
+          <div className="merchant-portrait">
+            <img src={`${import.meta.env.BASE_URL}merchant.png`} alt="Le marchand ambulant" />
+          </div>
+          <div className="merchant-intro">
+            <div className="eyebrow">MARCHAND AMBULANT</div>
+            <h2 id="merchant-title">L'échoppe de passage</h2>
+            <p className="merchant-bubble" aria-live="polite">
+              {line}
+            </p>
+            <div className="merchant-purse">
+              <MoulaCoin size={26} />
+              <span>
+                <strong>{formatMoula(moula)}</strong> moula
+              </span>
+              <em>Il repart après ta prochaine partie</em>
+            </div>
+          </div>
+        </header>
+
+        <div className="merchant-tabs" role="tablist" aria-label="Boutique">
+          <button
+            role="tab"
+            aria-selected={tab === "buy"}
+            className={tab === "buy" ? "active" : ""}
+            onClick={() => setTab("buy")}
+          >
+            Acheter <em>{left}</em>
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "sell"}
+            className={tab === "sell" ? "active" : ""}
+            onClick={() => setTab("sell")}
+          >
+            Vendre <em>{ownedCount}</em>
+          </button>
+        </div>
+
+        {tab === "sell" ? (
+          owned.length ? (
+            <>
+              <p className="merchant-sell-hint">
+                Il rachète tes objets à {Math.round(MERCHANT_BUYBACK * 100)} % de leur prix, un à la fois.
+              </p>
+              <ul className="merchant-offers merchant-sell">
+                {owned.map((item) => (
+                  <li key={item.id} className={`merchant-offer rarity-${item.rarity}`}>
+                    <span className="merchant-art">
+                      <ItemIcon item={item} size={72} />
+                      <b className="merchant-count">×{bag[item.id]}</b>
+                    </span>
+                    <small className={`item-rarity rarity-${item.rarity}`}>{RARITY_LABELS[item.rarity]}</small>
+                    <strong>{item.name}</strong>
+                    <p>
+                      Prix d'achat {formatMoula(item.price)}
+                    </p>
+                    <button className="merchant-buy merchant-sell-button" onClick={() => sell(item)}>
+                      Vendre <MoulaCoin size={18} />+{formatMoula(sellPriceOf(item))}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="merchant-empty">Ton sac est vide : rien à revendre pour l'instant.</p>
+          )
+        ) : (
+        <ul className="merchant-offers">
+          {merchant.offers.map((offer, index) => {
+            const def = itemDef(offer.item);
+            if (!def) return null;
+            const short = moula < def.price;
+            return (
+              <li
+                key={`${offer.item}-${index}`}
+                className={`merchant-offer rarity-${def.rarity}${offer.sold ? " sold" : ""}${
+                  !offer.sold && short ? " short" : ""
+                }`}
+                style={{ animationDelay: `${index * 70}ms` }}
+              >
+                <span className="merchant-art">
+                  <ItemIcon item={def} size={84} />
+                  {offer.sold && <b className="merchant-stamp">Vendu</b>}
+                </span>
+                <small className={`item-rarity rarity-${def.rarity}`}>{RARITY_LABELS[def.rarity]}</small>
+                <strong>{def.name}</strong>
+                <p>{def.description}</p>
+                <button
+                  className="merchant-buy"
+                  onClick={() => buy(index)}
+                  disabled={offer.sold || short}
+                  title={short && !offer.sold ? `Il te manque ${def.price - moula} moula` : undefined}
+                >
+                  {offer.sold ? (
+                    "Acheté"
+                  ) : (
+                    <>
+                      <MoulaCoin size={18} />
+                      {formatMoula(def.price)}
+                    </>
+                  )}
+                </button>
+                {short && !offer.sold && (
+                  <em className="merchant-missing">Il manque {formatMoula(def.price - moula)}</em>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        )}
+        <div className="merchant-shelf" aria-hidden="true" />
+      </div>
+    </div>
   );
 }
 
@@ -7315,6 +7782,10 @@ function SyncRecapDialog({
           {games.map((game) => {
             const { match } = game;
             const def = game.drop ? itemDef(game.drop) : undefined;
+            const usedDefs = (game.used ?? []).flatMap((id) => {
+              const item = itemDef(id);
+              return item ? [item] : [];
+            });
             const details = [
               queueLabels[match.queueId] ?? match.gameMode,
               positionLabels[match.position],
@@ -7381,6 +7852,14 @@ function SyncRecapDialog({
                       </dd>
                     </div>
                   )}
+                  {game.moula > 0 && (
+                    <div>
+                      <dt>Moula</dt>
+                      <dd className="recap-moula-value">
+                        <MoulaCoin size={18} />+{formatMoula(game.moula)}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
 
                 {(game.levelTo || game.departed.length > 0) && (
@@ -7396,6 +7875,32 @@ function SyncRecapDialog({
                       </li>
                     ))}
                   </ul>
+                )}
+
+                {SHOW_ITEMS && usedDefs.length > 0 && (
+                  <div className="recap-used">
+                    <em>{usedDefs.length > 1 ? "Objets utilisés" : "Objet utilisé"}</em>
+                    <ul>
+                      {usedDefs.map((item, index) => (
+                        <li
+                          key={`${item.id}-${index}`}
+                          className={`drop-${itemKind(item)}`}
+                          tabIndex={0}
+                          aria-label={`${item.name} : ${usedEffect(item)}`}
+                        >
+                          <ItemIcon item={item} size={44} title="" />
+                          {/* Détail au survol (ou au focus clavier). */}
+                          <span className="recap-used-tip" role="tooltip">
+                            <small className={`item-rarity rarity-${item.rarity}`}>
+                              {RARITY_LABELS[item.rarity]}
+                            </small>
+                            <strong>{item.name}</strong>
+                            <span>{usedEffect(item)}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                 )}
 
                 {!SHOW_ITEMS ? null : def ? (
@@ -7421,6 +7926,13 @@ function SyncRecapDialog({
           <span>
             Points de run <b className={delta < 0 ? "neg" : "pos"}>{signed(delta)}</b>
           </span>
+          {outcome.moula > 0 && (
+            <span className="recap-moula">
+              Moula
+              <MoulaCoin size={20} />
+              <b>+{formatMoula(outcome.moula)}</b>
+            </span>
+          )}
           <span>
             Score <b>{scoreAfter}</b>
           </span>
@@ -7897,6 +8409,53 @@ export default function App({ account }: { account: Account }) {
 
   // Mode dev : ouvre le récap de fin de game avec une victoire et une défaite tirées des vraies
   // parties enregistrées (ou inventées), sans rien modifier aux données.
+  // Dev : simule une partie qui vient de se terminer (victoire ou défaite, 3 champions tués) avec
+  // le champion le plus reposé de l'équipe, puis lance la synchro. Une victoire donne un objet. Sert à tester les balls et les
+  // objets qui agissent sur la roue : activés avant, ils s'appliquent à cette partie.
+  function simulateMatch(win: boolean) {
+    const team = latest.current.inventory.filter((champion) => !champion.exhausted);
+    const player = [...team].sort((a, b) => (a.overexposure ?? 0) - (b.overexposure ?? 0))[0];
+    if (!player) {
+      window.alert("Aucun champion jouable dans l'équipe : charge d'abord un scénario de test.");
+      return;
+    }
+    const owned = new Set(latest.current.inventory.map((champion) => champion.id));
+    const victims = [...latest.current.championCatalog]
+      .filter((champion) => !owned.has(champion.id))
+      .sort(() => Math.random() - 0.5)
+      .slice(0, 3)
+      .map((champion, index) => ({ champion: champion.id, count: index === 0 ? 2 : 1, assists: 1 }));
+    // Victoire : objet trouvé à coup sûr. Le drop est tiré à partir de l'identifiant de la partie,
+    // on en cherche donc un qui fait tomber un objet ; l'objet lui-même suit les poids habituels.
+    let id = `DEV_SIM_${Date.now()}`;
+    if (win) {
+      for (let attempt = 0; attempt < 1000; attempt += 1) {
+        const candidate = `DEV_SIM_${Date.now()}_${attempt}`;
+        if (stableRandom(`${candidate}:drop`) * 100 < ITEM_DROP_PERCENT) {
+          id = candidate;
+          break;
+        }
+      }
+    }
+    void syncInventory({
+      id,
+      championName: player.id,
+      kills: 4,
+      deaths: win ? 2 : 7,
+      assists: 6,
+      win,
+      remake: false,
+      cs: 180,
+      durationSec: 1800,
+      queueId: 420,
+      gameMode: "CLASSIC",
+      position: "MIDDLE",
+      playedAt: Date.now(),
+      victims,
+      rating: { score: win ? 68 : 44, scale: 100, rank: win ? 3 : 7, teamRank: win ? 2 : 4 },
+    });
+  }
+
   function openTestRecap() {
     const stored = (loadStoredHistory().result?.matches ?? []).filter((match) => !match.remake);
     const team = latest.current.inventory;
@@ -7935,12 +8494,18 @@ export default function App({ account }: { account: Account }) {
         championName: member?.name ?? match.championName,
         substitute: false,
         delta,
+        moula: moulaOf(match),
         departed: [],
         ...extra,
       };
     };
     const games = [
-      game(win, 45, { levelTo: 3, drop: randomItem() }),
+      // Objets activés consommés par la partie (ceux qui existent dans le catalogue).
+      game(win, 45, {
+        levelTo: 3,
+        drop: randomItem(),
+        used: ["mvp", "superball", "dyson"].filter((id) => itemDef(id)),
+      }),
       game(loss, -18, {
         departed: [{ name: loss.championName, reason: "defeat" }],
         drop: Math.random() < 0.5 ? randomItem() : undefined,
@@ -7964,12 +8529,14 @@ export default function App({ account }: { account: Account }) {
         drops: [],
         games,
         lootUsed: 0,
+        moula: games.reduce((sum, game) => sum + game.moula, 0),
       },
       scoreAfter: latest.current.runLog.current.points ?? 0,
     });
   }
   // Popup du tirage gagné par une série de victoires.
   const [rewardOpen, setRewardOpen] = useState(false);
+  const [merchantOpen, setMerchantOpen] = useState(false);
   const [wheelNotice, setWheelNotice] = useState<WheelNotice | null>(null);
   // Change quand la roue est réécrite : la page Roue se recharge alors avec les nouvelles entrées.
   const [wheelVersion, setWheelVersion] = useState(0);
@@ -8409,13 +8976,17 @@ export default function App({ account }: { account: Account }) {
   // Récupère les dernières parties du compte enregistré dans l'onglet Historique, puis met à jour
   // niveaux et ennui de chaque champion de l'équipe.
   // Appelée à chaque récupération de l'historique : une nouvelle partie met la roue à jour.
-  function handleFetchedMatches(matches: MatchSummary[], excluded: Set<string> = new Set()) {
+  // Renvoie les objets actifs consommés, par partie (identifiant de partie → objets).
+  function handleFetchedMatches(
+    matches: MatchSummary[],
+    excluded: Set<string> = new Set(),
+  ): Record<string, string[]> {
     const hadSubstitute = loadSubstitute() !== null;
     const active = latest.current.runLog.current.activeBall;
     const activeDef = active && itemDef(active.item);
     const repel = latest.current.runLog.current.activeRepel;
     const repelDef = repel && itemDef(repel.item);
-    const { notice: wheelUpdate, ballUsed, repelUsed } = updateWheelFromMatches(
+    const { notice: wheelUpdate, ballUsed, repelUsed, ballMatch, repelMatch } = updateWheelFromMatches(
       matches,
       latest.current.championCatalog,
       latest.current.inventory,
@@ -8449,11 +9020,15 @@ export default function App({ account }: { account: Account }) {
         };
       }
     }
+    const used: Record<string, string[]> = {};
+    if (ballUsed && ballMatch && active) (used[ballMatch] ??= []).push(active.item);
+    if (repelUsed && repelMatch && repel) (used[repelMatch] ??= []).push(repel.item);
     // Remplaçant consommé par une défaite : la page Roue doit quand même le retirer.
     if (!notice && hadSubstitute && !loadSubstitute()) setWheelVersion((version) => version + 1);
-    if (!notice) return;
+    if (!notice) return used;
     setWheelNotice(notice);
     setWheelVersion((version) => version + 1);
+    return used;
   }
 
   // Historique : refait la roue à partir d'une victoire choisie (si la mise à jour auto a raté).
@@ -8535,10 +9110,13 @@ export default function App({ account }: { account: Account }) {
 
   // Bouton « Synchroniser » de la barre du haut : récupère les dernières parties, met à jour
   // l'historique, la roue et, si une run est en cours, niveaux, ennui et points de l'équipe.
-  async function syncInventory() {
+  // `simulated` (dev seulement) : partie fictive qui vient de se terminer, ajoutée à l'historique
+  // enregistré à la place d'un appel à Riot ; tout le reste de la synchro est le vrai.
+  async function syncInventory(simulated?: MatchSummary) {
     if (syncing) return;
 
-    const account = riotId.trim();
+    const stored = simulated ? loadStoredHistory() : null;
+    const account = simulated ? stored?.riotId || "Testeur#DEV" : riotId.trim();
     if (!account.includes("#") || account.startsWith("#") || account.endsWith("#")) {
       setSyncReport({
         tone: "warn",
@@ -8560,10 +9138,17 @@ export default function App({ account }: { account: Account }) {
     setSyncReport(null);
 
     try {
-      const fetched = await fetchHistory(account, region, controller.signal, loadStoredHistory());
+      const fetched: HistoryResult = simulated
+        ? {
+            gameName: account.split("#")[0],
+            tagLine: account.split("#")[1],
+            ...stored?.result,
+            matches: [simulated, ...(stored?.result?.matches ?? [])],
+          }
+        : await fetchHistory(account, region, controller.signal, loadStoredHistory());
       // Pot-de-vin actif : la première partie jouée après son versement voit sa note gonflée
       // avant tout le reste (historique, roue, objets trouvés), puis il est consommé.
-      const { data, bribeLine } = applyActiveBribe(fetched);
+      const { data, bribeLine, bribed } = applyActiveBribe(fetched);
       const now = Date.now();
       try {
         // L'onglet Historique affiche ainsi les mêmes parties que celles qui viennent d'être comptées.
@@ -8595,7 +9180,8 @@ export default function App({ account }: { account: Account }) {
               }).blocked.map((item) => item.id),
             )
           : new Set<string>();
-      handleFetchedMatches(data.matches, excluded);
+      const usedByMatch = handleFetchedMatches(data.matches, excluded);
+      if (bribed) (usedByMatch[bribed.match] ??= []).unshift(bribed.item);
 
       // L'équipe a pu changer pendant la requête : on repart de l'état le plus récent.
       const { inventory: current, run: currentRun } = latest.current;
@@ -8627,8 +9213,15 @@ export default function App({ account }: { account: Account }) {
           winStreak: currentLog.winStreak ?? 0,
           streakReward: currentLog.streakReward ?? false,
         },
-        loot && lootDef ? { at: loot.at, left: loot.left, percent: lootPercent(lootDef) } : undefined,
+        loot && lootDef
+          ? { at: loot.at, left: loot.left, percent: lootPercent(lootDef), item: loot.item }
+          : undefined,
       );
+      // Récap : objets activés consommés par chaque partie (MVP, ball, Spray n' Pray, Dyson).
+      outcome.games = outcome.games.map((game) => {
+        const used = [...(usedByMatch[game.match.id] ?? []), ...(game.used ?? [])];
+        return used.length ? { ...game, used } : game;
+      });
       // Aspirateur : décompte des parties aspirées, retiré quand il n'en reste plus.
       let lootLine: SyncReport["lines"][number] | undefined;
       if (loot && lootDef && outcome.lootUsed > 0) {
@@ -8707,6 +9300,46 @@ export default function App({ account }: { account: Account }) {
         (latest.current.runLog.current.points ?? 0) + pointsTotal(outcome.points),
       );
       const report = buildSyncReport(outcome, scoreAfter, lastChance);
+      // Marchand : il repart à la première partie comptée, et revient toutes les MERCHANT_EVERY.
+      if (outcome.counted > 0) {
+        const since = (currentLog.merchantGames ?? 0) + outcome.counted;
+        const arrives = since >= MERCHANT_EVERY;
+        // Partie qui l'a fait venir : la dernière à boucler un cycle de MERCHANT_EVERY parties.
+        const trigger = arrives
+          ? outcome.games[outcome.counted - (since % MERCHANT_EVERY) - 1]?.match.playedAt
+          : undefined;
+        // Run terminée par cette synchro : son passage n'est pas reporté sur la run suivante.
+        const visit = trigger && outcome.inventory.length ? [trigger] : [];
+        setRunLog((log) => ({
+          ...log,
+          current: {
+            ...log.current,
+            merchantGames: since % MERCHANT_EVERY,
+            merchant: arrives ? { at: Date.now(), offers: drawMerchantOffers() } : undefined,
+            ...(visit.length
+              ? { merchantVisits: [...(log.current.merchantVisits ?? []), ...visit] }
+              : {}),
+          },
+        }));
+        if (arrives) {
+          report.lines.unshift({
+            kind: "level",
+            text: "🛒 Le marchand est là ! Dépense ta moula avant ta prochaine partie : il repartira ensuite.",
+          });
+        } else if (currentLog.merchant) {
+          report.lines.unshift({ kind: "info", text: "🛒 Le marchand est reparti." });
+        }
+      }
+      if (outcome.moula > 0) {
+        setRunLog((log) => ({
+          ...log,
+          current: { ...log.current, moula: (log.current.moula ?? 0) + outcome.moula },
+        }));
+        report.lines.unshift({
+          kind: "level",
+          text: `💰 +${formatMoula(outcome.moula)} moula (note de fin de partie ÷ 3).`,
+        });
+      }
       if (lootLine) report.lines.unshift(lootLine);
       if (bribeLine) report.lines.unshift(bribeLine);
       setSyncReport(report);
@@ -8730,6 +9363,7 @@ export default function App({ account }: { account: Account }) {
   function applyActiveBribe(data: HistoryResult): {
     data: HistoryResult;
     bribeLine?: SyncReport["lines"][number];
+    bribed?: { match: string; item: string }; // partie qui a consommé l'objet MVP
   } {
     const active = latest.current.runLog.current.activeBribe;
     const def = active && itemDef(active.item);
@@ -8742,6 +9376,7 @@ export default function App({ account }: { account: Account }) {
     if (!target.rating) {
       return {
         data,
+        bribed: { match: target.id, item: active.item },
         bribeLine: {
           kind: "info",
           text: `${def.icon} ${def.name} versé pour rien : pas de note pour ta partie avec ${target.championName}.`,
@@ -8757,6 +9392,7 @@ export default function App({ account }: { account: Account }) {
         ...data,
         matches: data.matches.map((match) => (match.id === target.id ? bribed : match)),
       },
+      bribed: { match: target.id, item: active.item },
       bribeLine: {
         kind: after && !before ? "level" : "info",
         text:
@@ -8767,6 +9403,50 @@ export default function App({ account }: { account: Account }) {
               : `${def.icon} ${def.name} versé, mais l'arbitre n'a pas tout vu : note ${score}/100, pas de ${target.win ? "MVP" : "ACE"}.`,
       },
     };
+  }
+
+  // Achète l'offre `index` du marchand, si le joueur a assez de moula.
+  function buyFromMerchant(index: number) {
+    const log = latest.current.runLog.current;
+    const offer = log.merchant?.offers[index];
+    const def = offer && itemDef(offer.item);
+    if (!offer || offer.sold || !def || (log.moula ?? 0) < def.price) return;
+    setRunLog((state) => {
+      const merchant = state.current.merchant;
+      if (!merchant || merchant.offers[index]?.sold || (state.current.moula ?? 0) < def.price)
+        return state;
+      return {
+        ...state,
+        current: {
+          ...state.current,
+          moula: (state.current.moula ?? 0) - def.price,
+          items: addItems(state.current.items, [def.id]),
+          merchant: {
+            ...merchant,
+            offers: merchant.offers.map((other, at) => (at === index ? { ...other, sold: true } : other)),
+          },
+        },
+      };
+    });
+  }
+
+  // Revend un exemplaire d'un objet du sac au marchand (moitié de son prix).
+  function sellToMerchant(item: string) {
+    const def = itemDef(item);
+    const log = latest.current.runLog.current;
+    if (!def || !log.merchant || (log.items?.[item] ?? 0) <= 0) return;
+    setRunLog((state) => {
+      const count = state.current.items?.[item] ?? 0;
+      if (count <= 0) return state;
+      return {
+        ...state,
+        current: {
+          ...state.current,
+          items: { ...state.current.items, [item]: count - 1 },
+          moula: (state.current.moula ?? 0) + sellPriceOf(def),
+        },
+      };
+    });
   }
 
   // Utilise un objet du sac sur un champion de l'équipe.
@@ -9047,7 +9727,7 @@ export default function App({ account }: { account: Account }) {
             />
             <button
               className="sync-button"
-              onClick={syncInventory}
+              onClick={() => syncInventory()}
               disabled={syncing}
               title={
                 lastSyncAt
@@ -9216,6 +9896,35 @@ export default function App({ account }: { account: Account }) {
           ]}
           notes={lootNote(runLog.current.activeLoot)}
           onOpenBag={() => setPage("inventory")}
+        >
+          {runLog.current.merchant && (
+            <p className="item-active merchant-active">
+              <span className="item-active-icon" aria-hidden="true">
+                🛒
+              </span>
+              <span className="item-active-text">
+                <small>Marchand</small>
+                <strong>Le marchand est là</strong> ·{" "}
+                {runLog.current.merchant.offers.filter((offer) => !offer.sold).length} objet(s) à
+                vendre, jusqu'à ta prochaine partie
+              </span>
+              <button type="button" className="item-active-link" onClick={() => setMerchantOpen(true)}>
+                Voir le marchand
+              </button>
+            </p>
+          )}
+        </ActiveItemsStrip>
+      )}
+
+      {merchantOpen && runLog.current.merchant && (
+        <MerchantDialog
+          merchant={runLog.current.merchant}
+          moula={runLog.current.moula ?? 0}
+          bag={runLog.current.items ?? {}}
+          order={runLog.current.itemOrder}
+          onBuy={buyFromMerchant}
+          onSell={sellToMerchant}
+          onClose={() => setMerchantOpen(false)}
         />
       )}
 
@@ -9342,7 +10051,7 @@ export default function App({ account }: { account: Account }) {
                 {SHOW_ITEMS && (
                   <div className="rule-line">
                     <span>
-                      <Icon name="archive" size={16} />
+                      <Icon name="satchel" size={16} />
                     </span>
                     <div>
                       <strong>Objets</strong>
@@ -9485,6 +10194,7 @@ export default function App({ account }: { account: Account }) {
           reconstruct={reconstruct}
           onReconstruct={reconstructRunCurve}
           dex={dex}
+          onOpenMerchant={() => setMerchantOpen(true)}
         />
       ) : page === "runs" ? (
         <RunLogPage
@@ -9550,6 +10260,25 @@ export default function App({ account }: { account: Account }) {
                 <span>Victoires d'affilée</span>
               </div>
             )}
+            {/* Encart de la moula : pièces d'or gagnées à chaque partie (note ÷ 3). */}
+            <div
+              className="moula-box"
+              title="Moula : à chaque partie comptée, ta note de fin de partie ÷ 3 (arrondie au supérieur)"
+            >
+              <MoulaCoin size={30} />
+              <strong>{formatMoula(runLog.current.moula ?? 0)}</strong>
+              <span>Moula</span>
+              {runLog.current.merchant ? (
+                <button type="button" className="moula-merchant" onClick={() => setMerchantOpen(true)}>
+                  🛒 Marchand
+                </button>
+              ) : (
+                <em className="moula-next">
+                  Marchand dans {MERCHANT_EVERY - (runLog.current.merchantGames ?? 0)} partie
+                  {MERCHANT_EVERY - (runLog.current.merchantGames ?? 0) > 1 ? "s" : ""}
+                </em>
+              )}
+            </div>
           </div>
 
           {run.started && runLog.current.streakReward && (
@@ -9717,7 +10446,7 @@ export default function App({ account }: { account: Account }) {
           </div>
         </div>
       )}
-      {import.meta.env.DEV && <DevTools catalog={championCatalog} onTestRecap={openTestRecap} />}
+      {import.meta.env.DEV && <DevTools catalog={championCatalog} onTestRecap={openTestRecap} onSimulateMatch={simulateMatch} />}
     </main>
   );
 }

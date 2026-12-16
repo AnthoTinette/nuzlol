@@ -59,7 +59,11 @@ export type ItemDef = {
   amount: number | null; // null : remet la jauge à 0 (ball : 100 % de capture)
   weight: number; // chance relative d'être l'objet trouvé (0 : ne tombe plus)
   rarity: ItemRarity;
+  price: number; // prix chez le marchand, en moula
 };
+
+// Prix par défaut d'un objet sans prix (ligne Supabase vide), selon sa rareté.
+const RARITY_PRICES: Record<ItemRarity, number> = { common: 25, rare: 50, epic: 90, legendary: 200 };
 
 // Sac d'objets : identifiant de l'objet -> nombre possédé.
 export type ItemBag = Record<string, number>;
@@ -76,6 +80,7 @@ export let ITEMS: ItemDef[] = [
     amount: 3,
     weight: 55,
     rarity: "common",
+    price: 25,
   },
   {
     id: "remedy",
@@ -86,6 +91,7 @@ export let ITEMS: ItemDef[] = [
     amount: null,
     weight: 30,
     rarity: "common",
+    price: 30,
   },
   {
     id: "tibbers",
@@ -96,6 +102,7 @@ export let ITEMS: ItemDef[] = [
     amount: 2,
     weight: 25,
     rarity: "common",
+    price: 20,
   },
   {
     id: "elixir",
@@ -106,6 +113,7 @@ export let ITEMS: ItemDef[] = [
     amount: null,
     weight: 15,
     rarity: "rare",
+    price: 50,
   },
   {
     id: "superball",
@@ -116,6 +124,7 @@ export let ITEMS: ItemDef[] = [
     amount: 10,
     weight: 10,
     rarity: "rare",
+    price: 45,
   },
   {
     id: "masterball",
@@ -126,6 +135,7 @@ export let ITEMS: ItemDef[] = [
     amount: 30,
     weight: 4,
     rarity: "epic",
+    price: 90,
   },
   {
     id: "overmegabrokenball",
@@ -136,6 +146,7 @@ export let ITEMS: ItemDef[] = [
     amount: null,
     weight: 1,
     rarity: "legendary",
+    price: 250,
   },
   {
     id: "ballsac",
@@ -147,6 +158,7 @@ export let ITEMS: ItemDef[] = [
     amount: null,
     weight: 1,
     rarity: "legendary",
+    price: 200,
   },
   {
     id: "shinypotion",
@@ -157,6 +169,7 @@ export let ITEMS: ItemDef[] = [
     amount: 20,
     weight: 5,
     rarity: "epic",
+    price: 80,
   },
   {
     id: "praynspray",
@@ -168,6 +181,7 @@ export let ITEMS: ItemDef[] = [
     amount: null,
     weight: 8,
     rarity: "rare",
+    price: 55,
   },
   {
     id: "dyson",
@@ -179,6 +193,7 @@ export let ITEMS: ItemDef[] = [
     amount: 50,
     weight: 4,
     rarity: "epic",
+    price: 90,
   },
   {
     id: "mvp",
@@ -190,6 +205,7 @@ export let ITEMS: ItemDef[] = [
     amount: 20,
     weight: 5,
     rarity: "epic",
+    price: 70,
   },
 ];
 
@@ -258,6 +274,7 @@ type Row = {
   amount: number | string | null;
   weight: number | string;
   rarity: string | null;
+  price?: number | string | null;
   enabled: boolean;
 };
 
@@ -275,6 +292,10 @@ function parseRow(row: Row): ItemDef | string {
       ? "amount attendu entier entre 1 et 100, ou vide pour 100"
       : "amount attendu entier entre 1 et 30, ou vide pour remettre à 0";
   if (!(Number.isFinite(weight) && weight >= 0)) return "weight attendu positif ou nul";
+  if (row.price !== null && row.price !== undefined && row.price !== "") {
+    const price = Number(row.price);
+    if (!(Number.isInteger(price) && price >= 0)) return "price attendu entier positif ou nul";
+  }
   // Rareté vide (ou colonne absente) : celle du catalogue par défaut pour cet objet, sinon commun.
   const rarity = (row.rarity?.trim() ||
     DEFAULT_ITEMS.find((item) => item.id === row.id.trim())?.rarity ||
@@ -290,6 +311,11 @@ function parseRow(row: Row): ItemDef | string {
     amount,
     weight,
     rarity,
+    // Prix vide (ou colonne absente) : celui du catalogue par défaut, sinon selon la rareté.
+    price:
+      row.price === null || row.price === undefined || row.price === ""
+        ? (DEFAULT_ITEMS.find((item) => item.id === row.id.trim())?.price ?? RARITY_PRICES[rarity])
+        : Number(row.price),
   };
 }
 
@@ -299,8 +325,10 @@ export async function loadGameItems(): Promise<void> {
     const columns = "id, name, icon, description, effect, amount, weight, enabled";
     const read = (select: string) =>
       supabase.from("game_items").select(select).order("sort", { ascending: true });
-    let { data, error } = await read(`${columns}, rarity`);
-    // Colonne rarity pas encore créée dans Supabase : on lit le reste quand même.
+    // Colonnes ajoutées après coup (rarity, price) : si elles manquent encore dans Supabase, on
+    // lit ce qui existe.
+    let { data, error } = await read(`${columns}, rarity, price`);
+    if (error) ({ data, error } = await read(`${columns}, rarity`));
     if (error) ({ data, error } = await read(columns));
     if (error) throw error;
     const items: ItemDef[] = [];

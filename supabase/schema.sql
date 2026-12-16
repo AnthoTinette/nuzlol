@@ -148,6 +148,8 @@ on conflict (key) do nothing;
 --                 Pot-de-vin : points ajoutés à la note sur 100 (1 à 100) ; vide (null) : MVP/ACE assuré.
 --   weight      : chance relative d'être l'objet trouvé (0 : ne tombe plus, mais reste utilisable).
 --   rarity      : 'common' (liseré gris), 'rare' (bleu), 'epic' (violet) ou 'legendary' (doré).
+--   price       : prix chez le marchand, en moula (entier, 0 ou plus) ; vide (null) : prix par
+--                 défaut du code (src/items.ts), sinon selon la rareté (25, 50, 90, 200).
 --   enabled     : false retire l'objet du jeu, y compris des sacs (sans le supprimer).
 --   sort        : ordre d'affichage dans le sac.
 -- La chance de trouver un objet est le réglage item_drop_percent de game_settings.
@@ -162,6 +164,7 @@ create table if not exists public.game_items (
   amount integer,
   weight numeric not null default 1 check (weight >= 0),
   rarity text not null default 'common',
+  price integer check (price >= 0),
   enabled boolean not null default true,
   sort integer not null default 0,
   updated_at timestamptz not null default now()
@@ -180,6 +183,11 @@ alter table public.game_items add column if not exists rarity text not null defa
 alter table public.game_items drop constraint if exists game_items_rarity_check;
 alter table public.game_items add constraint game_items_rarity_check
   check (rarity in ('common', 'rare', 'epic', 'legendary'));
+
+-- Prix chez le marchand (ajouté après coup).
+alter table public.game_items add column if not exists price integer;
+alter table public.game_items drop constraint if exists game_items_price_check;
+alter table public.game_items add constraint game_items_price_check check (price >= 0);
 
 alter table public.game_items enable row level security;
 
@@ -222,6 +230,15 @@ from (values
   ('ballsac', 'legendary')
 ) as defaults(id, rarity)
 where items.id = defaults.id and items.rarity = 'common';
+
+-- Prix de départ chez le marchand, posés seulement sur les objets encore sans prix.
+update public.game_items as items set price = defaults.price
+from (values
+  ('potion', 25), ('remedy', 30), ('tibbers', 20), ('elixir', 50),
+  ('superball', 45), ('masterball', 90), ('overmegabrokenball', 250), ('ballsac', 200),
+  ('praynspray', 55), ('dyson', 90), ('shinypotion', 80), ('mvp', 70)
+) as defaults(id, price)
+where items.id = defaults.id and items.price is null;
 
 -- Renommage : Pray'n'Spray devient Spray n' Pray (même identifiant, le sac des joueurs ne change pas).
 update public.game_items set name = 'Spray n'' Pray' where id = 'praynspray' and name = 'Pray''n''Spray';

@@ -102,6 +102,13 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
       streakReward: false,
       // sac d'objets de la run
       items: { potion: 2, remedy: 1, tibbers: 1, elixir: 1, superball: 1, masterball: 1, overmegabrokenball: 1, shinypotion: 1, mvp: 1, ballsac: 1, praynspray: 1, dyson: 1 },
+      // moula et marchand présent, pour tester la boutique
+      moula: 320,
+      merchantGames: 0,
+      merchant: {
+        at: now,
+        offers: [{ item: "potion" }, { item: "superball" }, { item: "dyson" }, { item: "mvp" }, { item: "ballsac" }],
+      },
     },
     history: [
       {
@@ -199,6 +206,47 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
   };
 }
 
+// Même jeu de données, avec le marchand déjà passé (parties 3, 8 et 13 sur 14, une toutes les 5)
+// et reparti : il revient dans 4 parties. Montre ses passages et le prochain sur le graphique.
+const MERCHANT_EVERY = 5; // voir MERCHANT_EVERY dans App.tsx
+function buildMerchantSeed(catalog: Champion[], now: number): Record<string, unknown> {
+  const seed = buildSeed(catalog, now);
+  const log = seed["rift-vault-run-log"] as {
+    current: { curve: { at: number }[]; merchant?: unknown } & Record<string, unknown>;
+  };
+  const { curve } = log.current;
+  const comesIn = 4;
+  const done = MERCHANT_EVERY - comesIn; // parties jouées depuis son dernier passage
+  const visits = curve
+    .map((point, index) => ({ at: point.at, game: index + 1 }))
+    .filter(({ game }) => game <= curve.length - done && (curve.length - done - game) % MERCHANT_EVERY === 0)
+    .map(({ at }) => at);
+  delete log.current.merchant;
+  log.current.merchantGames = done;
+  log.current.merchantVisits = visits;
+  return seed;
+}
+
+// Même jeu de données, sac rempli de balls et d'objets qui agissent sur la roue, et aucune roue en
+// attente : on active un objet, puis « Simuler une victoire / défaite » remplit la roue avec.
+function buildWheelItemsSeed(catalog: Champion[], now: number): Record<string, unknown> {
+  const seed = buildSeed(catalog, now);
+  const log = seed["rift-vault-run-log"] as { current: Record<string, unknown> };
+  log.current.items = {
+    superball: 2,
+    masterball: 2,
+    overmegabrokenball: 1,
+    ballsac: 2,
+    praynspray: 2,
+    shinypotion: 2,
+  };
+  delete log.current.merchant;
+  log.current.merchantGames = 0;
+  seed["rift-vault-wheel"] = [];
+  seed["rift-vault-wheel-spins"] = { matchId: "DEV_1", allowed: 2, used: 2 };
+  return seed;
+}
+
 function clearAll() {
   for (const key of storedKeys()) cloudStorage.removeItem(key);
 }
@@ -216,8 +264,11 @@ async function saveAndReload() {
 export default function DevTools({
   catalog,
   onTestRecap,
+  onSimulateMatch,
 }: {
   catalog: Champion[];
+  // Simule une partie qui vient de se terminer, puis synchronise (sans appel à Riot).
+  onSimulateMatch?: (win: boolean) => void;
   // Ouvre le récap de fin de game avec des parties de test (aucune donnée modifiée).
   onTestRecap?: () => void;
 }) {
@@ -259,6 +310,60 @@ export default function DevTools({
           >
             Charger des données de test
           </button>
+          <button
+            disabled={busy || catalog.length < 14}
+            title="Données de test, marchand déjà passé 3 fois et de retour dans 4 parties (graphique du dashboard)"
+            onClick={() => {
+              if (!window.confirm(`Remplacer toutes les données de ${TABLE} par le scénario du marchand ?`))
+                return;
+              void run(() => {
+                clearAll();
+                for (const [key, value] of Object.entries(buildMerchantSeed(catalog, Date.now()))) {
+                  cloudStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
+                }
+              });
+            }}
+          >
+            Scénario : marchand dans 4 parties
+          </button>
+          <button
+            disabled={busy || catalog.length < 14}
+            title="Sac rempli de balls, Spray n' Pray et potions shiny, sans roue en attente"
+            onClick={() => {
+              if (!window.confirm(`Remplacer toutes les données de ${TABLE} par le scénario des balls ?`))
+                return;
+              void run(() => {
+                clearAll();
+                for (const [key, value] of Object.entries(buildWheelItemsSeed(catalog, Date.now()))) {
+                  cloudStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value));
+                }
+              });
+            }}
+          >
+            Scénario : balls et objets de roue
+          </button>
+          {onSimulateMatch && (
+            <>
+              <button
+                title="Partie terminée à l'instant avec le champion le plus reposé, 3 kills ; puis synchro"
+                onClick={() => {
+                  setOpen(false);
+                  onSimulateMatch(true);
+                }}
+              >
+                Simuler une victoire
+              </button>
+              <button
+                title="Partie terminée à l'instant avec le champion le plus reposé, 3 kills ; puis synchro"
+                onClick={() => {
+                  setOpen(false);
+                  onSimulateMatch(false);
+                }}
+              >
+                Simuler une défaite
+              </button>
+            </>
+          )}
           <button
             disabled={busy}
             onClick={() => {
