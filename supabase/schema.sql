@@ -131,14 +131,23 @@ on conflict (key) do nothing;
 -- l'application. Une ligne invalide est ignorée (avertissement dans la console) ; si la table est
 -- vide ou illisible, le catalogue par défaut du code (src/items.ts) est utilisé.
 --   id          : identifiant stable, gardé dans le sac des joueurs : ne pas le renommer.
---   effect      : 'fatigue', 'boredom', 'capture' ou 'shiny' (un autre effet demande d'être codé
---                 dans src/items.ts). 'capture' : ball, activée pour la prochaine partie.
+--   effect      : 'fatigue', 'boredom', 'capture', 'pick', 'shiny', 'bribe', 'repel' ou 'loot' (un autre effet
+--                 demande d'être codé dans src/items.ts). 'capture' : ball, activée pour la prochaine partie.
+--                 'pick' : ball au choix, activée pour la prochaine partie : pas de roue, le joueur
+--                 choisit le champion à capturer (amount ignoré).
 --                 'shiny' : potion activée pour le prochain champion obtenu.
+--                 'bribe' : pot-de-vin activé pour la prochaine partie (note de fin de partie).
+--                 'repel' : répulsif activé pour la prochaine partie : un champion peut être
+--                 retiré de sa roue avant le premier lancer (amount ignoré).
+--                 'loot' : aspirateur activé pour les 3 prochaines parties : chance de trouver un
+--                 objet portée à amount % (1 à 100), victoire ou défaite ; vide (null) : objet assuré.
 --   amount      : quantité retirée de la jauge (entier, 1 à 30) ; vide (null) : remet la jauge à 0.
 --                 Un champion épuisé n'est rétabli que si sa fatigue retombe à 0.
 --                 Ball : % de capture ajouté à la roue de la partie (1 à 100) ; vide (null) : 100 %.
 --                 Potion shiny : % de chance shiny ajouté (1 à 100) ; vide (null) : shiny assuré.
+--                 Pot-de-vin : points ajoutés à la note sur 100 (1 à 100) ; vide (null) : MVP/ACE assuré.
 --   weight      : chance relative d'être l'objet trouvé (0 : ne tombe plus, mais reste utilisable).
+--   rarity      : 'common' (liseré gris), 'rare' (bleu), 'epic' (violet) ou 'legendary' (doré).
 --   enabled     : false retire l'objet du jeu, y compris des sacs (sans le supprimer).
 --   sort        : ordre d'affichage dans le sac.
 -- La chance de trouver un objet est le réglage item_drop_percent de game_settings.
@@ -152,6 +161,7 @@ create table if not exists public.game_items (
   effect text not null,
   amount integer,
   weight numeric not null default 1 check (weight >= 0),
+  rarity text not null default 'common',
   enabled boolean not null default true,
   sort integer not null default 0,
   updated_at timestamptz not null default now()
@@ -160,10 +170,16 @@ create table if not exists public.game_items (
 -- Contraintes refaites à part pour mettre à jour une table déjà créée (ajout des balls).
 alter table public.game_items drop constraint if exists game_items_effect_check;
 alter table public.game_items add constraint game_items_effect_check
-  check (effect in ('fatigue', 'boredom', 'capture', 'shiny'));
+  check (effect in ('fatigue', 'boredom', 'capture', 'pick', 'shiny', 'bribe', 'repel', 'loot'));
 alter table public.game_items drop constraint if exists game_items_amount_check;
 alter table public.game_items add constraint game_items_amount_check
-  check (amount between 1 and case when effect in ('capture', 'shiny') then 100 else 30 end);
+  check (amount between 1 and case when effect in ('capture', 'pick', 'shiny', 'bribe', 'repel', 'loot') then 100 else 30 end);
+
+-- Rareté (ajoutée après coup) : colonne créée sur une table existante, puis valeurs de départ.
+alter table public.game_items add column if not exists rarity text not null default 'common';
+alter table public.game_items drop constraint if exists game_items_rarity_check;
+alter table public.game_items add constraint game_items_rarity_check
+  check (rarity in ('common', 'rare', 'epic', 'legendary'));
 
 alter table public.game_items enable row level security;
 
@@ -184,5 +200,28 @@ insert into public.game_items (id, name, icon, description, effect, amount, weig
   ('masterball',         'Master Ball',           '🟣', 'Prochaine partie : +30 % de capture sur la roue, victoire ou défaite.',                     'capture', 30,   4,  5),
   ('overmegabrokenball', 'Over Mega Broken Ball', '🌈', 'Prochaine partie : 100 % de capture, la roue ne peut plus tomber sur « Dans le cul ».', 'capture', null, 1,  6),
   ('shinypotion',        'Potion chromatique',    '🌟', 'Prochain champion obtenu (roue ou série de victoires) : +20 % de chance d''être shiny.',     'shiny',   20,   5,  7),
-  ('tibbers',            'Tibbers',               '🧸', 'Ennui −2 : un câlin à l''ourson et le champion reprend goût à l''aventure.',                 'boredom', 2,    25, 8)
+  ('tibbers',            'Tibbers',               '🧸', 'Ennui −2 : un câlin à l''ourson et le champion reprend goût à l''aventure.',                 'boredom', 2,    25, 8),
+  ('mvp',                'MVP',                   '💰', 'Most Valuable Payer. Prochaine partie : +20 points sur ta note de fin de partie, de quoi voler le MVP ou l''ACE.', 'bribe', 20, 5, 9),
+  ('ballsac',            'Ball Sac',              '👝', 'Prochaine partie : pas de roue, tu choisis toi-même le champion à capturer parmi ceux de la roue.', 'pick', null, 1, 10),
+  ('praynspray',         'Spray n'' Pray',       '🌶️', 'Prochaine partie : avant de lancer la roue, repousse un champion. Ses chances sont partagées entre les champions restants.', 'repel', null, 8, 11),
+  ('dyson',              'Dyson',                 '🧹', 'Aspire les objets : 50 % de chance d''en trouver un après chacune de tes 3 prochaines parties, victoire ou défaite.', 'loot', 50, 4, 12)
 on conflict (id) do nothing;
+
+-- Raretés de départ, posées seulement sur les objets encore en « common » (valeur par défaut de
+-- la colonne) : une rareté déjà changée à la main n'est pas écrasée.
+update public.game_items as items set rarity = defaults.rarity
+from (values
+  ('elixir', 'rare'),
+  ('superball', 'rare'),
+  ('praynspray', 'rare'),
+  ('masterball', 'epic'),
+  ('shinypotion', 'epic'),
+  ('mvp', 'epic'),
+  ('dyson', 'epic'),
+  ('overmegabrokenball', 'legendary'),
+  ('ballsac', 'legendary')
+) as defaults(id, rarity)
+where items.id = defaults.id and items.rarity = 'common';
+
+-- Renommage : Pray'n'Spray devient Spray n' Pray (même identifiant, le sac des joueurs ne change pas).
+update public.game_items set name = 'Spray n'' Pray' where id = 'praynspray' and name = 'Pray''n''Spray';

@@ -105,8 +105,9 @@ export async function loadGameSettings(): Promise<void> {
 // ---------- Calculs dérivés des réglages ----------
 
 // La prochaine partie d'affilée épuiserait le champion.
-export const overexposureAtRisk = (overexposure: number) =>
-  overexposure + OVEREXPOSURE_GAIN >= MAX_OVEREXPOSURE;
+// `max` : fatigue maximale du champion (plus haute pour un shiny).
+export const overexposureAtRisk = (overexposure: number, max = MAX_OVEREXPOSURE) =>
+  overexposure + OVEREXPOSURE_GAIN >= max;
 
 export const levelUpPoints = (level: number) =>
   level < 2 ? 0 : Math.round(LEVEL_BASE_POINTS * LEVEL_GROWTH ** (level - 2));
@@ -114,11 +115,13 @@ export const levelUpPoints = (level: number) =>
 export const teamBonusPoints = (leveledChampions: number) =>
   Math.round((TEAM_BONUS_FACTOR * (leveledChampions * (leveledChampions + 1))) / 2);
 
-// Points rapportés par les niveaux d'un champion.
-export const championValue = (level: number) => {
+// Points rapportés par les niveaux d'un champion. `startLevel` : niveau auquel il est arrivé dans
+// l'équipe (un shiny arrive plus haut) ; seuls les niveaux gagnés au-delà comptent.
+export const championValue = (level: number, startLevel = 1) => {
   let total = 0;
-  for (let step = 2; step <= level; step += 1) total += levelUpPoints(step);
+  for (let step = Math.max(startLevel + 1, 2); step <= level; step += 1) total += levelUpPoints(step);
   return total;
 };
 
-export const lossPenalty = (level: number) => Math.round(championValue(level) * LOSS_VALUE_SHARE);
+export const lossPenalty = (level: number, startLevel = 1) =>
+  Math.round(championValue(level, startLevel) * LOSS_VALUE_SHARE);

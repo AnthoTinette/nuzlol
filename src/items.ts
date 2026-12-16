@@ -17,8 +17,38 @@ import { supabase } from "./supabase";
 //   shiny   : s'active pour le prochain champion obtenu (roue ou série de victoires) et ajoute
 //             `amount` % à sa chance d'être shiny (null : shiny assuré). Consommée quand ce
 //             champion rejoint l'équipe.
-export type ItemEffect = "fatigue" | "boredom" | "capture" | "shiny";
-const EFFECTS: ItemEffect[] = ["fatigue", "boredom", "capture", "shiny"];
+//   pick    : ball au choix. S'active pour la prochaine partie comme une ball, mais la roue ne
+//             tourne pas : le joueur choisit lui-même le champion à capturer parmi ceux de la roue
+//             (`amount` ignoré). Sans kill, elle est consommée sans effet.
+//   repel   : répulsif. S'active pour la prochaine partie : avant le premier lancer de sa roue
+//             (victoire ou défaite), le joueur peut retirer un champion, dont les chances sont
+//             partagées entre les champions restants (`amount` ignoré). Consommé par cette partie.
+//   loot    : aspirateur à objets. S'active pour les LOOT_GAMES prochaines parties comptées : la
+//             chance de trouver un objet passe à `amount` % (victoire ou défaite) si elle était
+//             plus basse (null : objet assuré).
+//   bribe   : pot-de-vin. S'active pour la prochaine partie et ajoute `amount` points (sur 100) à
+//             la note de fin de partie du joueur, pour tenter de voler le MVP ou l'ACE (null :
+//             MVP ou ACE assuré). Consommé par la prochaine partie synchronisée.
+export type ItemEffect =
+  | "fatigue"
+  | "boredom"
+  | "capture"
+  | "pick"
+  | "shiny"
+  | "bribe"
+  | "repel"
+  | "loot";
+const EFFECTS: ItemEffect[] = ["fatigue", "boredom", "capture", "pick", "shiny", "bribe", "repel", "loot"];
+
+// Rareté d'un objet : couleur du liseré autour de son image (gris, bleu, violet, doré).
+export type ItemRarity = "common" | "rare" | "epic" | "legendary";
+const RARITIES: ItemRarity[] = ["common", "rare", "epic", "legendary"];
+export const RARITY_LABELS: Record<ItemRarity, string> = {
+  common: "Commun",
+  rare: "Rare",
+  epic: "Épique",
+  legendary: "Légendaire",
+};
 
 export type ItemDef = {
   id: string;
@@ -28,6 +58,7 @@ export type ItemDef = {
   effect: ItemEffect;
   amount: number | null; // null : remet la jauge à 0 (ball : 100 % de capture)
   weight: number; // chance relative d'être l'objet trouvé (0 : ne tombe plus)
+  rarity: ItemRarity;
 };
 
 // Sac d'objets : identifiant de l'objet -> nombre possédé.
@@ -44,6 +75,7 @@ export let ITEMS: ItemDef[] = [
     effect: "fatigue",
     amount: 3,
     weight: 55,
+    rarity: "common",
   },
   {
     id: "remedy",
@@ -53,6 +85,7 @@ export let ITEMS: ItemDef[] = [
     effect: "boredom",
     amount: null,
     weight: 30,
+    rarity: "common",
   },
   {
     id: "tibbers",
@@ -62,6 +95,7 @@ export let ITEMS: ItemDef[] = [
     effect: "boredom",
     amount: 2,
     weight: 25,
+    rarity: "common",
   },
   {
     id: "elixir",
@@ -71,6 +105,7 @@ export let ITEMS: ItemDef[] = [
     effect: "fatigue",
     amount: null,
     weight: 15,
+    rarity: "rare",
   },
   {
     id: "superball",
@@ -80,6 +115,7 @@ export let ITEMS: ItemDef[] = [
     effect: "capture",
     amount: 10,
     weight: 10,
+    rarity: "rare",
   },
   {
     id: "masterball",
@@ -89,6 +125,7 @@ export let ITEMS: ItemDef[] = [
     effect: "capture",
     amount: 30,
     weight: 4,
+    rarity: "epic",
   },
   {
     id: "overmegabrokenball",
@@ -98,6 +135,18 @@ export let ITEMS: ItemDef[] = [
     effect: "capture",
     amount: null,
     weight: 1,
+    rarity: "legendary",
+  },
+  {
+    id: "ballsac",
+    name: "Ball Sac",
+    icon: "👝",
+    description:
+      "Prochaine partie : pas de roue, tu choisis toi-même le champion à capturer parmi ceux de la roue.",
+    effect: "pick",
+    amount: null,
+    weight: 1,
+    rarity: "legendary",
   },
   {
     id: "shinypotion",
@@ -107,16 +156,56 @@ export let ITEMS: ItemDef[] = [
     effect: "shiny",
     amount: 20,
     weight: 5,
+    rarity: "epic",
+  },
+  {
+    id: "praynspray",
+    name: "Spray n' Pray",
+    icon: "🌶️",
+    description:
+      "Prochaine partie : avant de lancer la roue, repousse un champion. Ses chances sont partagées entre les champions restants.",
+    effect: "repel",
+    amount: null,
+    weight: 8,
+    rarity: "rare",
+  },
+  {
+    id: "dyson",
+    name: "Dyson",
+    icon: "🧹",
+    description:
+      "Aspire les objets : 50 % de chance d'en trouver un après chacune de tes 3 prochaines parties, victoire ou défaite.",
+    effect: "loot",
+    amount: 50,
+    weight: 4,
+    rarity: "epic",
+  },
+  {
+    id: "mvp",
+    name: "MVP",
+    icon: "💰",
+    description:
+      "Most Valuable Payer. Prochaine partie : +20 points sur ta note de fin de partie, de quoi voler le MVP ou l'ACE.",
+    effect: "bribe",
+    amount: 20,
+    weight: 5,
+    rarity: "epic",
   },
 ];
+
+// Catalogue par défaut, gardé pour les raretés des lignes qui n'en donnent pas.
+const DEFAULT_ITEMS = ITEMS;
 
 export const itemDef = (id: string) => ITEMS.find((item) => item.id === id);
 
 // Ball : s'active pour la prochaine partie au lieu d'être utilisée sur un champion.
-export const isBall = (item: ItemDef) => item.effect === "capture";
+export const isBall = (item: ItemDef) => item.effect === "capture" || item.effect === "pick";
 
-// Part de capture ajoutée à la roue par une ball, en points de %.
-export const ballBonus = (item: ItemDef) => item.amount ?? 100;
+// Ball au choix (Ball Sac) : le joueur choisit le champion au lieu de faire tourner la roue.
+export const isPickBall = (item: ItemDef) => item.effect === "pick";
+
+// Part de capture ajoutée à la roue par une ball, en points de % (aucune pour la ball au choix).
+export const ballBonus = (item: ItemDef) => (isPickBall(item) ? 0 : (item.amount ?? 100));
 
 // Potion shiny : s'active pour le prochain champion obtenu.
 export const isShinyPotion = (item: ItemDef) => item.effect === "shiny";
@@ -124,8 +213,25 @@ export const isShinyPotion = (item: ItemDef) => item.effect === "shiny";
 // Chance shiny ajoutée par une potion shiny, en points de %.
 export const shinyBonus = (item: ItemDef) => item.amount ?? 100;
 
-// Objet qu'on active (ball, potion shiny) au lieu de l'utiliser sur un champion.
-export const isActivable = (item: ItemDef) => isBall(item) || isShinyPotion(item);
+// Pot-de-vin (MVP) : s'active pour la prochaine partie.
+export const isBribe = (item: ItemDef) => item.effect === "bribe";
+
+// Points (sur 100) ajoutés à la note de fin de partie par un pot-de-vin.
+export const bribeBonus = (item: ItemDef) => item.amount ?? 100;
+
+// Aspirateur à objets (Dyson) : actif pendant LOOT_GAMES parties comptées.
+export const LOOT_GAMES = 3;
+export const isLoot = (item: ItemDef) => item.effect === "loot";
+
+// Chance (en %) de trouver un objet par partie tant que l'aspirateur est actif.
+export const lootPercent = (item: ItemDef) => item.amount ?? 100;
+
+// Répulsif (Spray n' Pray) : s'active pour la prochaine partie.
+export const isRepel = (item: ItemDef) => item.effect === "repel";
+
+// Objet qu'on active (ball, potion shiny, pot-de-vin, répulsif) au lieu de l'utiliser sur un champion.
+export const isActivable = (item: ItemDef) =>
+  isBall(item) || isShinyPotion(item) || isBribe(item) || isRepel(item) || isLoot(item);
 
 // L'objet a-t-il un effet sur ce champion ? (Jamais pour un objet à activer.)
 export function itemUsable(item: ItemDef, champion: Gauges) {
@@ -151,6 +257,7 @@ type Row = {
   effect: string;
   amount: number | string | null;
   weight: number | string;
+  rarity: string | null;
   enabled: boolean;
 };
 
@@ -161,13 +268,19 @@ function parseRow(row: Row): ItemDef | string {
   if (!row.name?.trim()) return "nom vide";
   if (!EFFECTS.includes(row.effect as ItemEffect))
     return `effet « ${row.effect} » inconnu (attendu : ${EFFECTS.join(", ")})`;
-  const percent = row.effect === "capture" || row.effect === "shiny";
+  const percent = ["capture", "pick", "shiny", "bribe", "repel", "loot"].includes(row.effect);
   const maxAmount = percent ? 100 : 30;
   if (amount !== null && !(Number.isInteger(amount) && amount >= 1 && amount <= maxAmount))
     return percent
-      ? "amount attendu entier entre 1 et 100 (en %), ou vide pour 100 %"
+      ? "amount attendu entier entre 1 et 100, ou vide pour 100"
       : "amount attendu entier entre 1 et 30, ou vide pour remettre à 0";
   if (!(Number.isFinite(weight) && weight >= 0)) return "weight attendu positif ou nul";
+  // Rareté vide (ou colonne absente) : celle du catalogue par défaut pour cet objet, sinon commun.
+  const rarity = (row.rarity?.trim() ||
+    DEFAULT_ITEMS.find((item) => item.id === row.id.trim())?.rarity ||
+    "common") as ItemRarity;
+  if (!RARITIES.includes(rarity))
+    return `rarity « ${row.rarity} » inconnue (attendu : ${RARITIES.join(", ")})`;
   return {
     id: row.id.trim(),
     name: row.name.trim(),
@@ -176,19 +289,22 @@ function parseRow(row: Row): ItemDef | string {
     effect: row.effect as ItemEffect,
     amount,
     weight,
+    rarity,
   };
 }
 
 // Lit la table et remplace le catalogue. Ne bloque jamais l'application.
 export async function loadGameItems(): Promise<void> {
   try {
-    const { data, error } = await supabase
-      .from("game_items")
-      .select("id, name, icon, description, effect, amount, weight, enabled")
-      .order("sort", { ascending: true });
+    const columns = "id, name, icon, description, effect, amount, weight, enabled";
+    const read = (select: string) =>
+      supabase.from("game_items").select(select).order("sort", { ascending: true });
+    let { data, error } = await read(`${columns}, rarity`);
+    // Colonne rarity pas encore créée dans Supabase : on lit le reste quand même.
+    if (error) ({ data, error } = await read(columns));
     if (error) throw error;
     const items: ItemDef[] = [];
-    for (const row of (data ?? []) as Row[]) {
+    for (const row of (data ?? []) as unknown as Row[]) {
       if (!row.enabled) continue;
       const parsed = parseRow(row);
       if (typeof parsed === "string") console.warn(`Objet ${row.id} ignoré : ${parsed}.`);

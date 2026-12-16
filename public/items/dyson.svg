@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Dyson : aspirateur-balai violet et nickel, bac transparent où tourbillonnent les objets déjà
+       aspirés ; devant la brosse, une pièce, une ball et une fiole se font aspirer. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="80%">
+      <stop offset="0" stop-color="#3a2466"/>
+      <stop offset="0.5" stop-color="#160c2a"/>
+      <stop offset="1" stop-color="#05030b"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#b48cff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#b48cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="purple" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#3a1670"/>
+      <stop offset="0.4" stop-color="#b07cff"/>
+      <stop offset="0.65" stop-color="#7a3ae0"/>
+      <stop offset="1" stop-color="#2a0e55"/>
+    </linearGradient>
+    <linearGradient id="nickel" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#55565e"/>
+      <stop offset="0.4" stop-color="#f2f2f6"/>
+      <stop offset="0.7" stop-color="#a4a5ae"/>
+      <stop offset="1" stop-color="#45464e"/>
+    </linearGradient>
+    <linearGradient id="bin" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#d8ccff" stop-opacity="0.25"/>
+      <stop offset="0.35" stop-color="#ffffff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#b8a6ff" stop-opacity="0.2"/>
+    </linearGradient>
+    <linearGradient id="coin" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#8a5f12"/>
+      <stop offset="0.45" stop-color="#ffe08a"/>
+      <stop offset="1" stop-color="#a87418"/>
+    </linearGradient>
+    <radialGradient id="vignette" cx="50%" cy="50%" r="72%">
+      <stop offset="0.6" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.75"/>
+    </radialGradient>
+    <filter id="blur3" x="-50%" y="-80%" width="200%" height="260%"><feGaussianBlur stdDeviation="3"/></filter>
+    <filter id="blur1"><feGaussianBlur stdDeviation="1"/></filter>
+  </defs>
+
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <circle cx="64" cy="64" r="54" fill="url(#aura)"/>
+  <ellipse cx="64" cy="118" rx="50" ry="4" fill="#000" opacity="0.6" filter="url(#blur3)"/>
+
+  <!-- Aspirateur dessiné debout, puis incliné. -->
+  <g transform="rotate(30 64 64)">
+    <!-- Tube. -->
+    <rect x="60.5" y="60" width="7" height="44" rx="2" fill="url(#purple)" stroke="#1a0838" stroke-width="0.8"/>
+    <rect x="62" y="62" width="1.6" height="40" fill="#fff" opacity="0.4"/>
+    <!-- Brosse au sol, avec sa lueur d'aspiration. -->
+    <rect x="44" y="102" width="40" height="11" rx="4" fill="url(#nickel)" stroke="#202028" stroke-width="1"/>
+    <rect x="46" y="108" width="36" height="4" rx="2" fill="#7a3ae0"/>
+    <rect x="58" y="100" width="12" height="5" rx="1.5" fill="url(#purple)" stroke="#1a0838" stroke-width="0.6"/>
+    <!-- Moteur. -->
+    <circle cx="64" cy="56" r="9" fill="url(#purple)" stroke="#1a0838" stroke-width="1"/>
+    <circle cx="64" cy="56" r="4.5" fill="url(#nickel)" stroke="#202028" stroke-width="0.8"/>
+    <g stroke="#1a0838" stroke-width="0.8" opacity="0.7">
+      <path d="M57 51 L 60 53 M57 61 L 60 59 M71 51 L 68 53 M71 61 L 68 59"/>
+    </g>
+    <!-- Poignée en boucle et gâchette. -->
+    <path d="M74 26 H 86 C 90 26, 92 28, 92 32 V 46 C 92 50, 90 52, 86 52 H 72"
+          fill="none" stroke="url(#purple)" stroke-width="5" stroke-linecap="round"/>
+    <path d="M80 52 L 80 58 L 76 58" fill="none" stroke="#d8392f" stroke-width="2.4" stroke-linecap="round"/>
+    <!-- Bac transparent : tourbillon et objets déjà aspirés. -->
+    <rect x="53" y="20" width="22" height="30" rx="6" fill="#1c0f38" opacity="0.6"/>
+    <g opacity="0.85" fill="none" stroke="#e8dcff" stroke-width="0.9">
+      <path d="M56 28 C 62 24, 70 26, 72 30"/>
+      <path d="M56 36 C 62 32, 70 34, 72 38"/>
+      <path d="M56 44 C 62 40, 70 42, 72 46"/>
+    </g>
+    <ellipse cx="60" cy="40" rx="3" ry="1.6" fill="url(#coin)" stroke="#5a3d0c" stroke-width="0.4" transform="rotate(-20 60 40)"/>
+    <g transform="translate(68 32)">
+      <circle r="3" fill="#f1efe9"/>
+      <path d="M-3 0 A3 3 0 0 1 3 0 Z" fill="#d8392f"/>
+      <circle r="3" fill="none" stroke="#1a1a1a" stroke-width="0.6"/>
+      <circle r="1" fill="#fff" stroke="#1a1a1a" stroke-width="0.5"/>
+    </g>
+    <circle cx="66" cy="45" r="1.4" fill="#7fe0ff"/>
+    <rect x="53" y="20" width="22" height="30" rx="6" fill="url(#bin)" stroke="#e8dcff" stroke-width="1"/>
+    <!-- Cyclone et capot nickel. -->
+    <path d="M52 20 L 76 20 L 72 12 L 56 12 Z" fill="url(#nickel)" stroke="#202028" stroke-width="1"/>
+    <rect x="58" y="7" width="12" height="6" rx="2" fill="url(#purple)" stroke="#1a0838" stroke-width="0.8"/>
+  </g>
+
+  <!-- Objets en train d'être aspirés vers la brosse. -->
+  <g stroke="#d9c8ff" stroke-width="1.2" stroke-linecap="round" opacity="0.7" fill="none">
+    <path d="M70 108 L 62 110"/>
+    <path d="M90 100 L 76 104"/>
+    <path d="M110 96 L 94 100"/>
+    <path d="M100 112 L 86 113"/>
+  </g>
+  <ellipse cx="74" cy="110" rx="4.5" ry="2.4" fill="url(#coin)" stroke="#5a3d0c" stroke-width="0.6" transform="rotate(-15 74 110)"/>
+  <g transform="translate(92 101) rotate(-25)">
+    <circle r="5.5" fill="#f1efe9"/>
+    <path d="M-5.5 0 A5.5 5.5 0 0 1 5.5 0 Z" fill="#3d6fd8"/>
+    <rect x="-5.5" y="-0.7" width="11" height="1.4" fill="#1a1a1a"/>
+    <circle r="5.5" fill="none" stroke="#1a1a1a" stroke-width="0.9"/>
+    <circle r="1.8" fill="#fff" stroke="#1a1a1a" stroke-width="0.8"/>
+  </g>
+  <g transform="translate(112 92) rotate(-35)">
+    <rect x="-1.6" y="-8" width="3.2" height="3" fill="#b07a44"/>
+    <circle cy="0" r="5" fill="#45d08a" stroke="#0e3a22" stroke-width="0.8"/>
+    <rect x="-2" y="-5.6" width="4" height="2.2" fill="#cfe8d8" opacity="0.8"/>
+    <circle cx="-1.6" cy="-1.4" r="1.2" fill="#fff" opacity="0.6"/>
+  </g>
+  <ellipse cx="104" cy="113" rx="3" ry="1.6" fill="url(#coin)" stroke="#5a3d0c" stroke-width="0.4"/>
+
+  <!-- Éclats. -->
+  <g>
+    <circle cx="22" cy="26" r="5" fill="#c8a8ff" opacity="0.45" filter="url(#blur3)"/>
+    <path d="M22 19 L23.5 24.5 L29 26 L23.5 27.5 L22 33 L20.5 27.5 L15 26 L20.5 24.5 Z" fill="#f0e6ff"/>
+    <path d="M110 58 L111 61 L114 62 L111 63 L110 66 L109 63 L106 62 L109 61 Z" fill="#f0e6ff"/>
+  </g>
+
+  <rect width="128" height="128" fill="url(#vignette)"/>
+</svg>

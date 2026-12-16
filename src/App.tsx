@@ -10,10 +10,18 @@ import {
   applyItem,
   isActivable,
   isBall,
+  isBribe,
+  isPickBall,
+  isRepel,
+  isLoot,
+  lootPercent,
+  LOOT_GAMES,
   isShinyPotion,
   itemDef,
   itemUsable,
+  RARITY_LABELS,
   ballBonus,
+  bribeBonus,
   shinyBonus,
   ITEMS,
   type ItemBag,
@@ -186,10 +194,11 @@ function stableRandom(text: string) {
 }
 
 // Objet trouvé après une partie (un au plus) : toujours sur une victoire MVP ou ACE, sinon
-// ITEM_DROP_PERCENT par victoire et DEFEAT_ITEM_DROP_PERCENT par défaite.
-function itemDropOf(match: MatchSummary): string | null {
+// ITEM_DROP_PERCENT par victoire et DEFEAT_ITEM_DROP_PERCENT par défaite. `boost` : chance
+// minimale (en %) donnée par un aspirateur actif (Dyson), victoire ou défaite.
+function itemDropOf(match: MatchSummary, boost = 0): string | null {
   const guaranteed = match.win && Boolean(match.rating?.badge);
-  const chance = match.win ? ITEM_DROP_PERCENT : DEFEAT_ITEM_DROP_PERCENT;
+  const chance = Math.max(match.win ? ITEM_DROP_PERCENT : DEFEAT_ITEM_DROP_PERCENT, boost);
   if (!guaranteed && stableRandom(`${match.id}:drop`) * 100 >= chance) return null;
   const total = ITEMS.reduce((sum, item) => sum + item.weight, 0);
   if (total <= 0) return null;
@@ -207,8 +216,28 @@ function addItems(bag: ItemBag | undefined, items: string[]): ItemBag {
   return next;
 }
 
-// Le niveau monte d'un cran à chaque partie gagnée avec le champion.
-const levelOf = (champion: { wins: number }) => 1 + champion.wins;
+// Niveau d'arrivée d'un champion capturé en version shiny (1 pour un champion normal).
+const SHINY_START_LEVEL = 3;
+
+// Le niveau monte d'un cran à chaque partie gagnée avec le champion. Un shiny arrive directement
+// au niveau SHINY_START_LEVEL (ses victoires, elles, restent les vraies).
+const startLevelOf = (champion: { shiny?: boolean }) => (champion.shiny ? SHINY_START_LEVEL : 1);
+const levelOf = (champion: { wins: number; shiny?: boolean }) =>
+  startLevelOf(champion) + champion.wins;
+
+// Un shiny supporte mieux l'ennui et la fatigue : ses deux maximums sont plus hauts.
+const SHINY_LIMIT_BONUS = 2;
+const maxBoredomOf = (champion: { shiny?: boolean }) =>
+  MAX_BOREDOM + (champion.shiny ? SHINY_LIMIT_BONUS : 0);
+const maxFatigueOf = (champion: { shiny?: boolean }) =>
+  MAX_OVEREXPOSURE + (champion.shiny ? SHINY_LIMIT_BONUS : 0);
+
+// Points que coûte le départ d'un champion, et ce qu'il vaut : seuls les niveaux vraiment gagnés
+// (au-delà de son niveau d'arrivée) comptent.
+const penaltyOf = (champion: { wins: number; shiny?: boolean }) =>
+  lossPenalty(levelOf(champion), startLevelOf(champion));
+const valueOfChampion = (champion: { wins: number; shiny?: boolean }) =>
+  championValue(levelOf(champion), startLevelOf(champion));
 
 // ---------- Points de run ----------
 // Victoire et défaite rapportent ou coûtent un nombre fixe de points. Chaque montée de niveau
@@ -256,11 +285,11 @@ function limitInventory(items: StoredInventoryChampion[]): InventoryChampion[] {
       quantity,
       wins: Math.max(item.wins ?? 0, 0),
       games: Math.max(item.games ?? 0, 0),
-      boredom: Math.min(Math.max(item.boredom ?? 0, 0), MAX_BOREDOM - 1),
+      boredom: Math.min(Math.max(item.boredom ?? 0, 0), maxBoredomOf(item) - 1),
       streak: Math.max(item.streak ?? 0, 0),
       // Joué en dernier recours, un champion épuisé peut dépasser MAX_OVEREXPOSURE.
       overexposure: Math.min(Math.max(item.overexposure ?? 0, 0), 99),
-      exhausted: item.exhausted ?? (item.overexposure ?? 0) >= MAX_OVEREXPOSURE,
+      exhausted: item.exhausted ?? (item.overexposure ?? 0) >= maxFatigueOf(item),
       addedAt,
       syncedAt: item.syncedAt ?? addedAt,
     });
@@ -425,6 +454,8 @@ function ChampionCard({
 }) {
   // Shiny : portrait recoloré (teinte dominante passée à l'opposée, peau protégée).
   const portrait = useShinyArt(imageUrl(champion.id), shiny, loadingUrl(champion.id));
+  const maxBoredom = maxBoredomOf({ shiny });
+  const maxFatigue = maxFatigueOf({ shiny });
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
     if (!selectable || locked || selectionState) return;
@@ -494,29 +525,29 @@ function ChampionCard({
               {progress.games} partie{progress.games > 1 ? "s" : ""}
             </em>
             <div
-              className={`boredom ${progress.boredom >= MAX_BOREDOM - 1 ? "high" : ""}`}
+              className={`boredom ${progress.boredom >= maxBoredom - 1 ? "high" : ""}`}
               role="img"
-              aria-label={`Ennui ${progress.boredom} sur ${MAX_BOREDOM}`}
-              title={`Ennui ${progress.boredom}/${MAX_BOREDOM} : +1 par game sans le jouer, il s'enfuit à ${MAX_BOREDOM}`}
+              aria-label={`Ennui ${progress.boredom} sur ${maxBoredom}`}
+              title={`Ennui ${progress.boredom}/${maxBoredom} : +1 par game sans le jouer, il s'enfuit à ${maxBoredom}`}
             >
               <em>Ennui</em>
-              {Array.from({ length: MAX_BOREDOM }, (_, step) => (
+              {Array.from({ length: maxBoredom }, (_, step) => (
                 <i key={step} className={step < progress.boredom ? "on" : ""} />
               ))}
             </div>
             <div
               className={`boredom overexposure ${
                 progress.exhausted ||
-                (progress.streak > 0 && overexposureAtRisk(progress.overexposure))
+                (progress.streak > 0 && overexposureAtRisk(progress.overexposure, maxFatigue))
                   ? "high"
                   : ""
               }`}
               role="img"
-              aria-label={`Fatigue ${progress.overexposure} sur ${MAX_OVEREXPOSURE}${progress.exhausted ? ", épuisé" : ""}`}
-              title={`Fatigue ${progress.overexposure}/${MAX_OVEREXPOSURE} : +${OVEREXPOSURE_GAIN} par game jouée avec lui d'affilée (dès la 2e), −${OVEREXPOSURE_DECAY} par game avec un autre champion. À ${MAX_OVEREXPOSURE} : épuisé, injouable jusqu'à ce que la fatigue retombe à 0`}
+              aria-label={`Fatigue ${progress.overexposure} sur ${maxFatigue}${progress.exhausted ? ", épuisé" : ""}`}
+              title={`Fatigue ${progress.overexposure}/${maxFatigue} : +${OVEREXPOSURE_GAIN} par game jouée avec lui d'affilée (dès la 2e), −${OVEREXPOSURE_DECAY} par game avec un autre champion. À ${maxFatigue} : épuisé, injouable jusqu'à ce que la fatigue retombe à 0`}
             >
               <em>{progress.exhausted ? "Épuisé" : "Fatigue"}</em>
-              {Array.from({ length: MAX_OVEREXPOSURE }, (_, step) => (
+              {Array.from({ length: maxFatigue }, (_, step) => (
                 <i key={step} className={step < progress.overexposure ? "on" : ""} />
               ))}
             </div>
@@ -547,13 +578,32 @@ const WHEEL_STORAGE_KEY = "rift-vault-wheel";
 // (meilleur joueur d'une victoire) ou ACE (meilleur joueur d'une défaite).
 const WHEEL_SPINS_KEY = "rift-vault-wheel-spins";
 type SpinBadge = "MVP" | "ACE";
-type WheelSpins = { matchId: string; allowed: number; used: number; badge?: SpinBadge };
+// pick : roue remplie avec une Ball Sac, le joueur choisit le champion au lieu de la lancer.
+// pickShiny : shiny tiré au premier choix et gardé, pour qu'en changer ne relance pas le shiny.
+type WheelSpins = {
+  matchId: string;
+  allowed: number;
+  used: number;
+  badge?: SpinBadge;
+  pick?: boolean;
+  pickShiny?: boolean;
+  // Spray n' Pray : un champion peut encore être retiré de la roue avant le premier lancer.
+  repel?: boolean;
+};
 function loadWheelSpins(): WheelSpins | null {
   try {
     const raw = JSON.parse(cloudStorage.getItem(WHEEL_SPINS_KEY) ?? "null");
     if (raw && typeof raw.allowed === "number" && typeof raw.used === "number") {
       const badge = raw.badge === "MVP" || raw.badge === "ACE" ? (raw.badge as SpinBadge) : undefined;
-      return { matchId: String(raw.matchId ?? ""), allowed: raw.allowed, used: raw.used, badge };
+      return {
+        matchId: String(raw.matchId ?? ""),
+        allowed: raw.allowed,
+        used: raw.used,
+        badge,
+        ...(raw.pick === true ? { pick: true } : {}),
+        ...(typeof raw.pickShiny === "boolean" ? { pickShiny: raw.pickShiny } : {}),
+        ...(raw.repel === true ? { repel: true } : {}),
+      };
     }
   } catch {
     // ignoré
@@ -625,6 +675,7 @@ type WheelWinner = {
   shiny?: boolean; // tiré dès le résultat de la roue, pour l'annoncer tout de suite
   shinyChance?: number; // chance shiny au moment du tirage (potion shiny comprise)
   potion?: boolean; // potion shiny active comptée dans ce tirage
+  picked?: boolean; // choisi à la main grâce à une Ball Sac, sans lancer la roue
 };
 type EntryType = "champion" | "text";
 
@@ -1601,7 +1652,7 @@ function WheelResultDialog({
         </button>
         <div className="eyebrow">
           <Icon name="wheel" size={16} />
-          RÉSULTAT DE LA ROUE
+          {winner.picked ? "CAPTURE AU CHOIX" : "RÉSULTAT DE LA ROUE"}
         </div>
         <h2 id="wheel-result-title">
           {winner.champion
@@ -1619,11 +1670,18 @@ function WheelResultDialog({
           </div>
         )}
 
-        <p className="wheel-hint">Chance de sortir : {formatPercent(winner.chance)}</p>
+        <p className="wheel-hint">
+          {winner.picked
+            ? feedback === "added"
+              ? "Choisi à la main grâce à la Ball Sac."
+              : "Choisi à la main grâce à la Ball Sac. Ferme pour en prendre un autre."
+            : `Chance de sortir : ${formatPercent(winner.chance)}`}
+        </p>
         {winner.shiny && (
           <p className="shiny-announce">
             ✨ Version shiny ! Seulement {formatPercent(winner.shinyChance ?? SHINY_PERCENT)} de
-            chance{(winner.shinyChance ?? SHINY_PERCENT) > SHINY_PERCENT ? " avec ta potion" : " à chaque capture"}.
+            chance{(winner.shinyChance ?? SHINY_PERCENT) > SHINY_PERCENT ? " avec ta potion" : " à chaque capture"}. Il
+            arrive directement niveau {SHINY_START_LEVEL}.
           </p>
         )}
 
@@ -1741,6 +1799,10 @@ function ChampionWheel({
   const pendingWinner = useRef<WheelWinner | null>(null);
   const [spins, setSpins] = useState<WheelSpins | null>(loadWheelSpins);
   const spinsLeft = spins ? Math.max(spins.allowed - spins.used, 0) : Infinity;
+  // Ball Sac : tant que le champion choisi n'est pas ajouté, on choisit au lieu de lancer.
+  const pickMode = Boolean(spins?.pick) && spinsLeft > 0;
+  // Spray n' Pray : un champion peut être repoussé tant que la roue n'a pas été lancée.
+  const repelMode = Boolean(spins?.repel) && spins!.used === 0 && !spinning && !winner;
   const [manual, setManual] = useState(() => cloudStorage.getItem(WHEEL_MANUAL_KEY) === "1");
   const [substitute, setSubstitute] = useState<WheelSubstitute | null>(loadSubstitute);
   // Le carrousel affiche la roue, ou l'échantillon du tirage du remplaçant jusqu'à la prochaine
@@ -1956,6 +2018,63 @@ function ChampionWheel({
     setSpinning(true);
   }
 
+  // Ball Sac : le joueur prend lui-même un champion de la roue. Le shiny est tiré au premier choix
+  // puis gardé : changer d'avis ne relance pas la chance shiny.
+  function pickChampion(entry: WheelEntry) {
+    if (!spins?.pick || !entry.champion || spinning || subSpinning || teamFull) return;
+    const shiny = spins.pickShiny ?? rollShiny(shinyBoost);
+    if (spins.pickShiny === undefined) {
+      const next = { ...spins, pickShiny: shiny };
+      saveWheelSpins(next);
+      setSpins(next);
+    }
+    const { weight, ...picked } = entry;
+    setFeedback("");
+    setCarouselMode("wheel");
+    setWinner({
+      ...picked,
+      chance: percentOf(weight),
+      shiny,
+      shinyChance: Math.min(SHINY_PERCENT + shinyBoost, 100),
+      potion: shinyBoost > 0,
+      picked: true,
+    });
+    setResultKey((key) => key + 1);
+    setResultOpen(true);
+  }
+
+  // Spray n' Pray : retire un champion de la roue ; ses chances sont partagées entre les champions
+  // restants, au prorata de leur part (« Dans le cul » garde la sienne).
+  function repelChampion(entry: WheelEntry) {
+    if (!spins?.repel || spins.used > 0 || spinning || !entry.champion) return;
+    if (!window.confirm(`Repousser ${entry.name} ? Ses chances seront partagées entre les autres champions.`))
+      return;
+    setEntries((current) => {
+      const others = current.filter((other) => other.champion && other.id !== entry.id);
+      if (!others.length) return current;
+      const othersWeight = others.reduce((sum, other) => sum + other.weight, 0);
+      return current
+        .filter((other) => other.id !== entry.id)
+        .map((other) =>
+          other.champion
+            ? {
+                ...other,
+                weight: round(
+                  other.weight +
+                    entry.weight *
+                      (othersWeight > 0 ? other.weight / othersWeight : 1 / others.length),
+                  4,
+                ),
+              }
+            : other,
+        );
+    });
+    const next = { ...spins, repel: false };
+    saveWheelSpins(next);
+    setSpins(next);
+    resetResult();
+  }
+
   function addWinner() {
     if (!winner?.champion) return;
     const result = onAddToInventory(winner.champion, Boolean(winner.shiny), Boolean(winner.potion));
@@ -2033,6 +2152,7 @@ function ChampionWheel({
   // Relance proposée dans le résultat : seulement pour un MVP ou un ACE à qui il reste un lancer.
   const canReroll =
     !!spins &&
+    !spins.pick &&
     spins.allowed > 1 &&
     spinsLeft > 0 &&
     feedback !== "added" &&
@@ -2296,6 +2416,67 @@ function ChampionWheel({
             )}
           </div>
 
+          {repelMode && (
+            <div className="wheel-pick wheel-repel" role="group" aria-label="Repousser un champion">
+              <p className="wheel-pick-title">
+                <img src={`${import.meta.env.BASE_URL}items/praynspray.svg`} alt="" width={36} height={36} />
+                <span>
+                  <strong>Spray n' Pray</strong> · repousse un champion : ses chances vont aux autres.
+                  Perdu si tu lances la roue sans l'utiliser.
+                </span>
+              </p>
+              <ul className="wheel-pick-list">
+                {entries.map((entry) =>
+                  entry.champion ? (
+                    <li key={entry.id}>
+                      <button
+                        onClick={() => repelChampion(entry)}
+                        disabled={subSpinning || entries.filter((other) => other.champion).length < 2}
+                        aria-label={`Repousser ${entry.name}`}
+                      >
+                        <img src={imageUrl(entry.champion.id)} alt="" loading="lazy" />
+                        <span>
+                          {entry.name}
+                          <small>{formatPercent(percentOf(entry.weight))}</small>
+                        </span>
+                      </button>
+                    </li>
+                  ) : null,
+                )}
+              </ul>
+            </div>
+          )}
+          {pickMode ? (
+            <div className="wheel-pick" role="group" aria-label="Capture au choix">
+              <p className="wheel-pick-title">
+                <img src={`${import.meta.env.BASE_URL}items/ballsac.svg`} alt="" width={36} height={36} />
+                <span>
+                  <strong>Ball Sac</strong> · pas de roue : choisis le champion à capturer.
+                </span>
+              </p>
+              {entries.some((entry) => entry.champion) ? (
+                <ul className="wheel-pick-list">
+                  {entries.map((entry) =>
+                    entry.champion ? (
+                      <li key={entry.id}>
+                        <button
+                          className={winner?.id === entry.id ? "selected" : ""}
+                          onClick={() => pickChampion(entry)}
+                          disabled={teamFull || subSpinning}
+                          aria-label={`Capturer ${entry.name}`}
+                        >
+                          <img src={imageUrl(entry.champion.id)} alt="" loading="lazy" />
+                          <span>{entry.name}</span>
+                        </button>
+                      </li>
+                    ) : null,
+                  )}
+                </ul>
+              ) : (
+                <p className="wheel-hint">Aucun champion dans la roue.</p>
+              )}
+            </div>
+          ) : (
           <button
             className={`primary-button wheel-spin${canReroll && !spinning && spins.used > 0 ? " wheel-reroll" : ""}`}
             onClick={spin}
@@ -2314,6 +2495,7 @@ function ChampionWheel({
                       ? "Relancer la roue"
                       : "Lancer la roue"}
           </button>
+          )}
           {teamFull && !spinning && (
             <div className="wheel-team-full" role="status">
               <p>
@@ -2330,8 +2512,8 @@ function ChampionWheel({
                       <strong>{champion.name}</strong>
                       <em>
                         Niv. {levelOf(champion)}
-                        {lossPenalty(levelOf(champion)) > 0 &&
-                          ` · ${signed(-lossPenalty(levelOf(champion)))} pts`}
+                        {penaltyOf(champion) > 0 &&
+                          ` · ${signed(-penaltyOf(champion))} pts`}
                       </em>
                     </span>
                     <button
@@ -2346,7 +2528,7 @@ function ChampionWheel({
               </ul>
             </div>
           )}
-          {spins && (
+          {spins && !pickMode && (
             <p className="wheel-hint">
               {spinsLeft > 0
                 ? `Lancers restants : ${spinsLeft}/${spins.allowed}${
@@ -2479,6 +2661,8 @@ type MatchSummary = {
     teamRank: number;
     badge?: "MVP" | "ACE";
     mvp?: { champion: string; score: number };
+    // Points (sur 100) achetés avec un pot-de-vin (objet MVP) et déjà ajoutés à la note.
+    bribe?: number;
     // Note des 10 joueurs (ton équipe d'abord, par poste) ; absent avec l'ancien Worker.
     players?: RatedPlayer[];
   };
@@ -2566,6 +2750,42 @@ function ratingOutOf100(score: number, scale?: number): number {
   return Math.round(scale === 100 ? score : score * 10);
 }
 
+// Pot-de-vin (objet MVP) : ajoute `points` (sur 100) à la note du joueur, puis recalcule les
+// rangs, le meilleur de la partie et le badge (MVP en victoire, ACE en défaite) comme si la note
+// était la vraie. Sans le détail des 10 joueurs, le badge n'est volé que si la note dépasse
+// celle du meilleur de la partie.
+function bribeMatch(match: MatchSummary, points: number): MatchSummary {
+  const rating = match.rating;
+  if (!rating) return match;
+  const max = rating.scale === 100 ? 100 : 10;
+  const score = Math.min(rating.score + (points * max) / 100, max);
+  const won: SpinBadge = match.win ? "MVP" : "ACE";
+  let { rank, teamRank, badge, mvp } = rating;
+  let players = rating.players;
+  if (players?.some((player) => player.me)) {
+    const raised = players.map((player) => (player.me ? { ...player, score } : player));
+    players = raised.map((player) => ({
+      ...player,
+      rank: 1 + raised.filter((other) => other.score > player.score).length,
+    }));
+    const me = players.find((player) => player.me)!;
+    rank = me.rank;
+    teamRank = 1 + players.filter((other) => other.ally && other.score > score).length;
+    badge = teamRank === 1 ? won : badge;
+    const best = players.reduce((top, player) => (player.score > top.score ? player : top));
+    mvp = { champion: best.champion, score: best.score };
+  } else if (!mvp || score >= mvp.score) {
+    rank = 1;
+    teamRank = 1;
+    badge = won;
+    mvp = { champion: match.championName, score };
+  }
+  return {
+    ...match,
+    rating: { ...rating, score, rank, teamRank, badge, mvp, players, bribe: points },
+  };
+}
+
 type HistoryResult = {
   gameName: string;
   tagLine: string;
@@ -2648,7 +2868,9 @@ function updateWheelFromMatches(
   // Ball active : consommée par la première partie synchronisée jouée après son activation (même
   // sans kill) ; son bonus s'applique si c'est cette partie qui remplit la roue.
   ball?: { def: ItemDef; at: number },
-): { notice: WheelNotice | null; ballUsed: boolean } {
+  // Répulsif actif : consommé comme une ball, par la première partie jouée après son activation.
+  repel?: { def: ItemDef; at: number },
+): { notice: WheelNotice | null; ballUsed: boolean; repelUsed: boolean } {
   const seen = loadSeenMatches();
   try {
     const ids = [...new Set([...matches.map((match) => match.id), ...(seen ?? [])])];
@@ -2656,7 +2878,7 @@ function updateWheelFromMatches(
   } catch {
     // Stockage indisponible : on ne peut pas retenir les parties vues.
   }
-  if (seen === null) return { notice: null, ballUsed: false };
+  if (seen === null) return { notice: null, ballUsed: false, repelUsed: false };
 
   const seenIds = new Set(seen);
   const newMatches = matches.filter((match) => !seenIds.has(match.id) && !match.remake);
@@ -2694,17 +2916,24 @@ function updateWheelFromMatches(
     .sort((first, second) => second.playedAt - first.playedAt)[0];
   // Ball : n'importe quelle nouvelle partie jouée après son activation la consomme.
   const ballUsed = Boolean(ball) && newMatches.some((match) => match.playedAt > ball!.at);
-  if (!latest) return { notice: null, ballUsed };
+  const repelUsed = Boolean(repel) && newMatches.some((match) => match.playedAt > repel!.at);
+  if (!latest) return { notice: null, ballUsed, repelUsed };
 
   const applied = ball && latest.playedAt > ball.at ? ball.def : undefined;
-  const notice = fillWheelFromMatch(latest, catalog, applied);
+  const repelApplied = repel && latest.playedAt > repel.at ? repel.def : undefined;
+  const notice = fillWheelFromMatch(latest, catalog, applied, repelApplied);
+  if (notice && repelUsed && !repelApplied && repel) {
+    notice.lines.unshift(
+      `${repel.def.icon} ${repel.def.name} utilisé, mais sans effet : ta dernière partie ne remplit pas la roue.`,
+    );
+  }
   // Ball consommée par une partie plus récente qui ne remplit pas la roue : sans effet ici.
   if (notice && ballUsed && !applied && ball) {
     notice.lines.unshift(
       `${ball.def.icon} ${ball.def.name} utilisée, mais sans effet : ta dernière partie ne remplit pas la roue.`,
     );
   }
-  return { notice, ballUsed };
+  return { notice, ballUsed, repelUsed };
 }
 
 // Remplit la roue avec les stats d'une partie et règle les lancers (bonus si MVP ou ACE). Sert après une
@@ -2718,10 +2947,17 @@ function fillWheelFromMatch(
   match: MatchSummary,
   catalog: Champion[],
   ball?: ItemDef,
+  // Répulsif (Spray n' Pray) : un champion pourra être retiré de cette roue avant le 1er lancer.
+  repel?: ItemDef,
 ): WheelNotice | null {
+  const hasKills = Boolean(match.victims?.some((victim) => victim.count > 0));
+  // Ball Sac : pas de roue à lancer, le joueur choisit parmi les champions tués.
+  const pick = Boolean(ball && isPickBall(ball) && hasKills);
   const ballLine = ball
-    ? match.victims?.some((victim) => victim.count > 0)
-      ? `${ball.icon} ${ball.name} utilisée : ${ball.amount === null ? "capture assurée" : `+${ball.amount} % de capture`} sur cette roue.`
+    ? hasKills
+      ? isPickBall(ball)
+        ? `${ball.icon} ${ball.name} utilisée : pas de roue, choisis toi-même le champion à capturer.`
+        : `${ball.icon} ${ball.name} utilisée : ${ball.amount === null ? "capture assurée" : `+${ball.amount} % de capture`} sur cette roue.`
       : `${ball.icon} ${ball.name} utilisée, mais sans effet : aucun kill dans cette partie.`
     : null;
   if (!match.victims) {
@@ -2735,6 +2971,13 @@ function fillWheelFromMatch(
   }
 
   const entries = buildWheelEntries(match, catalog, ball ? ballBonus(ball) : 0);
+  // Il faut au moins deux champions : en repousser un doit en laisser un autre à capturer.
+  const canRepel = Boolean(repel) && entries.filter((entry) => entry.champion).length >= 2;
+  const repelLine = repel
+    ? canRepel
+      ? `${repel.icon} ${repel.name} : sur la page Roue, repousse un champion avant de lancer la roue.`
+      : `${repel.icon} ${repel.name} utilisé, mais sans effet : il faut au moins deux champions dans la roue.`
+    : null;
   try {
     cloudStorage.setItem(WHEEL_STORAGE_KEY, JSON.stringify(entries));
   } catch {
@@ -2746,17 +2989,22 @@ function fillWheelFromMatch(
     allowed: badge ? MVP_WHEEL_SPINS : WHEEL_SPINS,
     used: 0,
     badge,
+    ...(pick ? { pick: true } : {}),
+    ...(canRepel ? { repel: true } : {}),
   });
   return {
     title: "Roue mise à jour",
     lines: [
       ...(ballLine ? [ballLine] : []),
+      ...(repelLine ? [repelLine] : []),
       `${match.win ? "Victoire" : "Défaite"} avec ${match.championName} : ${entries
         .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
         .join(" · ")}`,
-      badge
-        ? `${badge} de la partie : ${MVP_WHEEL_SPINS} lancer${MVP_WHEEL_SPINS > 1 ? "s" : ""} de roue.`
-        : `${WHEEL_SPINS} lancer${WHEEL_SPINS > 1 ? "s" : ""} de roue.`,
+      pick
+        ? "Capture au choix : aucun lancer, prends le champion que tu veux sur la page Roue."
+        : badge
+          ? `${badge} de la partie : ${MVP_WHEEL_SPINS} lancer${MVP_WHEEL_SPINS > 1 ? "s" : ""} de roue.`
+          : `${WHEEL_SPINS} lancer${WHEEL_SPINS > 1 ? "s" : ""} de roue.`,
     ],
   };
 }
@@ -3290,9 +3538,18 @@ async function fetchHistory(
   const fresh = onlyCounted(data).matches;
   // Un ancien Worker ignore `since` et renvoie tout : les doublons sont retirés ici.
   const freshIds = new Set(fresh.map((match) => match.id));
+  // Une partie déjà modifiée par un pot-de-vin garde sa note achetée.
+  const bribed = new Map(
+    (previous?.matches ?? [])
+      .filter((match) => match.rating?.bribe)
+      .map((match): [string, MatchSummary] => [match.id, match]),
+  );
   const matches =
     incremental && previous
-      ? [...fresh, ...previous.matches.filter((match) => !freshIds.has(match.id))]
+      ? [
+          ...fresh.map((match) => bribed.get(match.id) ?? match),
+          ...previous.matches.filter((match) => !freshIds.has(match.id)),
+        ]
           .sort((first, second) => second.playedAt - first.playedAt)
           .slice(0, HISTORY_LIMIT)
       : fresh;
@@ -3401,6 +3658,7 @@ function reconstructCurve(
     reason?: LostChampion["reason"];
     penalty?: number;
     wins: number;
+    shiny?: boolean;
   };
   const members: Member[] = [
     ...inventory.map((champion) => ({
@@ -3408,6 +3666,7 @@ function reconstructCurve(
       name: champion.name,
       addedAt: champion.addedAt,
       wins: 0,
+      shiny: champion.shiny,
     })),
     ...current.lost.map((champion) => ({
       id: champion.id,
@@ -3417,6 +3676,7 @@ function reconstructCurve(
       reason: champion.reason,
       penalty: champion.penalty,
       wins: 0,
+      shiny: champion.shiny,
     })),
   ];
   const presentAt = (member: Member, at: number) =>
@@ -3442,7 +3702,7 @@ function reconstructCurve(
       const member = event.member;
       push({
         at: event.at,
-        delta: -(member.penalty ?? lossPenalty(1 + member.wins)),
+        delta: -(member.penalty ?? penaltyOf(member)),
         label: `${member.name} retiré de l'équipe`,
       });
       continue;
@@ -3456,7 +3716,7 @@ function reconstructCurve(
     const leaving = team.filter(
       (member) => member.lostAt === match.playedAt && member.reason !== "removed",
     );
-    const valueOf = (member: Member) => member.penalty ?? lossPenalty(1 + member.wins);
+    const valueOf = (member: Member) => member.penalty ?? penaltyOf(member);
     if (played && played.reason === "exhausted" && played.lostAt === match.playedAt) {
       push({
         at: match.playedAt,
@@ -3470,7 +3730,7 @@ function reconstructCurve(
     if (match.win) {
       delta += WIN_POINTS;
       if (played) {
-        delta += levelUpPoints(1 + played.wins);
+        delta += levelUpPoints(levelOf(played));
         played.wins += 1;
       }
     } else {
@@ -3481,7 +3741,7 @@ function reconstructCurve(
     for (const member of out) delta -= valueOf(member);
     if (match.win && !substitute) {
       const remaining = team.filter((member) => !out.includes(member));
-      delta += teamBonusPoints(remaining.filter((member) => 1 + member.wins >= 2).length);
+      delta += teamBonusPoints(remaining.filter((member) => levelOf(member) >= 2).length);
     }
     push({
       at: match.playedAt,
@@ -3746,6 +4006,7 @@ function MatchHistory({
                         >
                           Note {ratingOutOf100(match.rating.score, match.rating.scale)}/100 · {match.rating.rank}
                           {match.rating.rank === 1 ? "er" : "e"} sur 10
+                          {match.rating.bribe ? ` · 💰 dont +${match.rating.bribe} achetés` : ""}
                         </em>
                       )}
                     </div>
@@ -3863,7 +4124,7 @@ function toLost(
     games: champion.games,
     wins: champion.wins,
     reason,
-    penalty: lossPenalty(levelOf(champion)),
+    penalty: penaltyOf(champion),
     addedAt: champion.addedAt,
     ...(champion.shiny ? { shiny: true } : {}),
   };
@@ -3893,6 +4154,14 @@ type CurrentRun = {
   activeBall?: { item: string; at: number };
   // Potion shiny activée pour le prochain champion obtenu (déjà retirée du sac).
   activeShiny?: { item: string; at: number };
+  // Pot-de-vin (objet MVP) activé pour la prochaine partie (déjà retiré du sac).
+  activeBribe?: { item: string; at: number };
+  // Répulsif (Spray n' Pray) activé pour la prochaine partie (déjà retiré du sac).
+  activeRepel?: { item: string; at: number };
+  // Aspirateur (Dyson) activé : parties comptées qu'il lui reste.
+  activeLoot?: { item: string; at: number; left: number };
+  // Ordre des objets dans le sac, rangé par glisser-déposer (absent : ordre du catalogue).
+  itemOrder?: string[];
   // Parties qui ont déjà donné leur objet (les plus récentes) : une partie ne donne jamais
   // qu'un objet, même recomptée par une autre synchro.
   droppedMatches?: string[];
@@ -3993,6 +4262,10 @@ const keepBag = (current: CurrentRun): Partial<CurrentRun> => ({
   items: current.items,
   activeBall: current.activeBall,
   activeShiny: current.activeShiny,
+  activeBribe: current.activeBribe,
+  activeRepel: current.activeRepel,
+  activeLoot: current.activeLoot,
+  itemOrder: current.itemOrder,
   droppedMatches: current.droppedMatches,
 });
 
@@ -5370,25 +5643,26 @@ function DashboardPage({
                     </strong>
                     <span>
                       Niv. {levelOf(champion)} · {formatGames(champion.games)} · valeur{" "}
-                      {championValue(levelOf(champion))} pts
+                      {valueOfChampion(champion)} pts
                     </span>
                   </div>
                   <div className="dashboard-gauges">
-                    <span className={champion.boredom >= MAX_BOREDOM - 1 ? "danger" : ""}>
-                      Ennui {champion.boredom}/{MAX_BOREDOM}
+                    <span className={champion.boredom >= maxBoredomOf(champion) - 1 ? "danger" : ""}>
+                      Ennui {champion.boredom}/{maxBoredomOf(champion)}
                     </span>
                     <span
                       className={
-                        champion.exhausted || overexposureAtRisk(champion.overexposure)
+                        champion.exhausted ||
+                        overexposureAtRisk(champion.overexposure, maxFatigueOf(champion))
                           ? "danger"
                           : ""
                       }
                     >
                       {champion.exhausted
                         ? playable.has(champion.id)
-                          ? `Épuisé ${champion.overexposure}/${MAX_OVEREXPOSURE} · jouable (dernier recours)`
-                          : `Épuisé ${champion.overexposure}/${MAX_OVEREXPOSURE} · injouable`
-                        : `Fatigue ${champion.overexposure}/${MAX_OVEREXPOSURE}`}
+                          ? `Épuisé ${champion.overexposure}/${maxFatigueOf(champion)} · jouable (dernier recours)`
+                          : `Épuisé ${champion.overexposure}/${maxFatigueOf(champion)} · injouable`
+                        : `Fatigue ${champion.overexposure}/${maxFatigueOf(champion)}`}
                     </span>
                   </div>
                 </li>
@@ -5744,6 +6018,7 @@ type SyncOutcome = {
   steps: ScoreStep[]; // points de chaque partie comptée, dans l'ordre
   drops: { item: string; badge?: SpinBadge; matchId: string; win: boolean }[]; // un objet au plus par partie, dans l'ordre
   games: SyncGame[]; // récap de chaque partie comptée, dans l'ordre
+  lootUsed: number; // parties comptées avec l'aspirateur (Dyson) actif
 };
 
 // Une partie comptée par la synchro, pour le récap de fin de synchro.
@@ -5768,7 +6043,11 @@ function applyMatches(
     winStreak: 0,
     streakReward: false,
   },
+  // Aspirateur actif (Dyson) : chance d'objet `percent` pour les `left` prochaines parties
+  // comptées, jouées après son activation.
+  loot?: { at: number; left: number; percent: number },
 ): SyncOutcome {
+  let lootUsed = 0;
   let { winStreak, streakReward } = streakBefore;
   let rewardEarned = false;
   const matches = history.matches;
@@ -5814,7 +6093,7 @@ function applyMatches(
     if (forbidden) {
       blocked.push({ id: match.id, name: forbidden.name, at: match.playedAt });
       for (const champion of eligible) champion.syncedAt = match.playedAt;
-      const penalty = lossPenalty(levelOf(forbidden));
+      const penalty = penaltyOf(forbidden);
       points.lost += penalty;
       steps.push({
         at: match.playedAt,
@@ -5828,7 +6107,9 @@ function applyMatches(
     }
     counted += 1;
     const pointsBefore = pointsTotal(points);
-    const drop = itemDropOf(match);
+    const boosted = Boolean(loot) && match.playedAt > loot!.at && lootUsed < loot!.left;
+    if (boosted) lootUsed += 1;
+    const drop = itemDropOf(match, boosted ? loot!.percent : 0);
     if (drop && !drops.some((found) => found.matchId === match.id))
       drops.push({
         item: drop,
@@ -5869,7 +6150,7 @@ function applyMatches(
 
     // Épuisement : à MAX_OVEREXPOSURE, le champion devient injouable ; il récupère à 0.
     for (const champion of eligible) {
-      if (!champion.exhausted && champion.overexposure >= MAX_OVEREXPOSURE) {
+      if (!champion.exhausted && champion.overexposure >= maxFatigueOf(champion)) {
         champion.exhausted = true;
         exhaustedNow.add(champion.id);
         restedNow.delete(champion.id);
@@ -5883,14 +6164,14 @@ function applyMatches(
     // Défaite : le champion joué est perdu. Les autres s'ennuient comme d'habitude.
     const played = eligible.filter((champion) => normalize(champion.id) === playedKey);
     const defeated = match.win ? [] : played;
-    const leaving = team.filter((champion) => champion.boredom >= MAX_BOREDOM);
+    const leaving = team.filter((champion) => champion.boredom >= maxBoredomOf(champion));
     const removed = [...defeated, ...leaving];
     if (removed.length) {
       defeated.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "defeat" }));
       leaving.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "fled" }));
       // Chaque champion qui sort coûte toute sa valeur, quelle que soit la raison.
       removed.forEach((champion) => {
-        points.lost += lossPenalty(levelOf(champion));
+        points.lost += penaltyOf(champion);
       });
       team = team.filter((champion) => !removed.includes(champion));
     }
@@ -5945,6 +6226,7 @@ function applyMatches(
     steps,
     drops,
     games,
+    lootUsed,
   };
 }
 
@@ -5969,7 +6251,7 @@ function buildSyncReport(
         reason === "defeat"
           ? `${champion.name} a perdu la game et quitte l'équipe.`
           : reason === "overexposed"
-            ? `${champion.name} a dépassé ${MAX_OVEREXPOSURE} de fatigue : supprimé.`
+            ? `${champion.name} a dépassé ${maxFatigueOf(champion)} de fatigue : supprimé.`
             : reason === "exhausted"
               ? `${champion.name} a été joué alors qu'il était épuisé : mort d'épuisement.`
               : `Votre champion ${champion.name} s'est enfui car il s'est senti délaissé.`,
@@ -6011,11 +6293,11 @@ function buildSyncReport(
     );
   }
   outcome.inventory
-    .filter((champion) => champion.boredom === MAX_BOREDOM - 1)
+    .filter((champion) => champion.boredom === maxBoredomOf(champion) - 1)
     .forEach((champion) =>
       lines.push({
         kind: "info",
-        text: `${champion.name} s'ennuie (${champion.boredom}/${MAX_BOREDOM}) : joue-le avant qu'il ne s'enfuie.`,
+        text: `${champion.name} s'ennuie (${champion.boredom}/${maxBoredomOf(champion)}) : joue-le avant qu'il ne s'enfuie.`,
       }),
     );
   outcome.exhausted.forEach((name) =>
@@ -6030,12 +6312,13 @@ function buildSyncReport(
   outcome.inventory
     .filter(
       (champion) =>
-        !champion.exhausted && champion.streak > 0 && overexposureAtRisk(champion.overexposure),
+        !champion.exhausted && champion.streak > 0 &&
+        overexposureAtRisk(champion.overexposure, maxFatigueOf(champion)),
     )
     .forEach((champion) =>
       lines.push({
         kind: "info",
-        text: `${champion.name} est fatigué (${champion.overexposure}/${MAX_OVEREXPOSURE}) : encore une partie d'affilée avec lui et il sera épuisé.`,
+        text: `${champion.name} est fatigué (${champion.overexposure}/${maxFatigueOf(champion)}) : encore une partie d'affilée avec lui et il sera épuisé.`,
       }),
     );
   // Toute l'équipe épuisée : rappel de qui peut encore être joué.
@@ -6087,21 +6370,62 @@ const ITEM_IMAGES = new Set([
   "masterball",
   "overmegabrokenball",
   "shinypotion",
+  "mvp",
+  "ballsac",
+  "praynspray",
+  "dyson",
 ]);
 
-// Sorte d'objet, pour sa couleur : ball (rouge), potion shiny (irisée), autre potion (vert d'eau).
+// Sorte d'objet, pour sa couleur : ball (rouge), potion shiny (irisée), pot-de-vin (or), autre
+// potion (vert d'eau).
 const itemKind = (item: ItemDef) =>
-  isBall(item) ? "ball" : isShinyPotion(item) ? "shiny" : "potion";
+  isBall(item)
+    ? "ball"
+    : isShinyPotion(item)
+      ? "shiny"
+      : isBribe(item)
+        ? "bribe"
+        : isRepel(item)
+          ? "repel"
+          : isLoot(item)
+            ? "loot"
+            : "potion";
 
 // Effet d'un objet à activer, pour l'annonce d'activation et le bandeau « actif ».
 const activeEffect = (item: ItemDef) =>
-  isBall(item)
+  isLoot(item)
+    ? `${lootPercent(item)} % de chance de trouver un objet à chacune de tes ${LOOT_GAMES} prochaines parties, victoire ou défaite`
+    : isRepel(item)
+    ? "repousse un champion de la roue de ta prochaine partie, avant de la lancer"
+    : isPickBall(item)
+    ? "pas de roue à ta prochaine partie : tu choisis toi-même le champion à capturer"
+    : isBall(item)
     ? `${item.amount === null ? "capture assurée" : `+${ballBonus(item)} % de capture`} sur la roue de ta prochaine partie, victoire ou défaite`
-    : `${item.amount === null ? "shiny assuré" : `+${shinyBonus(item)} % de chance shiny`} pour le prochain champion obtenu (roue ou série de victoires)`;
+    : isBribe(item)
+      ? `${item.amount === null ? "MVP ou ACE assuré" : `+${bribeBonus(item)} points sur ta note`} à la fin de ta prochaine partie`
+      : `${item.amount === null ? "shiny assuré" : `+${shinyBonus(item)} % de chance shiny`} pour le prochain champion obtenu (roue ou série de victoires)`;
 
 // Bandeau des objets activés, sur toutes les pages, juste sous l'en-tête : une ligne par effet en
 // cours (ball pour la prochaine partie, potion shiny pour le prochain champion).
-function ActiveItemsStrip({ ids, onOpenBag }: { ids: (string | undefined)[]; onOpenBag: () => void }) {
+// Bandeau « actif » du Dyson : sa chance d'objet et les parties qu'il lui reste.
+function lootNote(active?: { item: string; left: number }): Record<string, string> | undefined {
+  const def = active && itemDef(active.item);
+  if (!active || !def) return undefined;
+  return {
+    [active.item]: `${lootPercent(def)} % de chance de trouver un objet par partie, victoire ou défaite · encore ${active.left} partie${active.left > 1 ? "s" : ""}`,
+  };
+}
+
+// `notes` : précision ajoutée à l'effet d'un objet actif (parties restantes du Dyson…).
+function ActiveItemsStrip({
+  ids,
+  notes = {},
+  onOpenBag,
+}: {
+  ids: (string | undefined)[];
+  notes?: Record<string, string>;
+  onOpenBag: () => void;
+}) {
   const actives = ids.flatMap((id) => {
     const def = id ? itemDef(id) : undefined;
     return def ? [def] : [];
@@ -6116,7 +6440,8 @@ function ActiveItemsStrip({ ids, onOpenBag }: { ids: (string | undefined)[]; onO
           </span>
           <span className="item-active-text">
             <small>Actif</small>
-            <strong>{item.name}</strong> · {activeEffect(item)}
+            <strong>{item.name}</strong> ·{" "}
+            {notes[item.id] ?? activeEffect(item)}
           </span>
           <button type="button" className="item-active-link" onClick={onOpenBag}>
             Voir le sac
@@ -6130,17 +6455,207 @@ function ActiveItemsStrip({ ids, onOpenBag }: { ids: (string | undefined)[]; onO
 // Sac d'objets ouvert ou replié : préférence de l'appareil (localStorage), comme le thème.
 const BAG_OPEN_STORAGE_KEY = "rift-vault-bag-open";
 
+// Glisser-déposer pour ranger une liste de cases (objets du sac), comme les cartes de l'équipe :
+// à la souris le glisser commence après quelques pixels, au doigt après un appui long. Chaque case
+// porte data-sort-id et reste dans sa liste (son parent) ; `onMove` déplace `id` à la place de
+// `overId`. Le clic qui suit un glisser est avalé, pour ne pas utiliser l'objet en le lâchant.
+// `order` : ordre affiché, pour animer les autres cases vers leur nouvelle place.
+function useDragSort(order: string[], onMove: (id: string, overId: string) => void) {
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const drag = useRef<{
+    id: string;
+    el: HTMLElement;
+    list: HTMLElement;
+    pointerId: number;
+    x: number;
+    y: number;
+    grabX: number;
+    grabY: number;
+    pointerX: number;
+    pointerY: number;
+    touch: boolean;
+    active: boolean;
+    timer?: number;
+  } | null>(null);
+  const flip = useRef<Map<string, DOMRect> | null>(null);
+  const swallowClick = useRef(false);
+  const SETTLE = "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+  const cells = (list: HTMLElement) => [
+    ...list.querySelectorAll<HTMLElement>(":scope > [data-sort-id]"),
+  ];
+
+  // Place la case saisie sous le pointeur, depuis sa place actuelle dans la liste.
+  function place() {
+    const current = drag.current;
+    if (!current?.active) return;
+    const box = current.list.getBoundingClientRect();
+    const x = current.pointerX - box.left - current.grabX - current.el.offsetLeft;
+    const y = current.pointerY - box.top - current.grabY - current.el.offsetTop;
+    current.el.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.08)`;
+  }
+
+  function start() {
+    const current = drag.current;
+    if (!current || current.active) return;
+    current.active = true;
+    // Capture seulement une fois le glisser lancé : un simple clic doit rester un clic.
+    current.el.setPointerCapture?.(current.pointerId);
+    current.el.style.transition = "none";
+    current.el.style.zIndex = "20";
+    place();
+    setDraggingId(current.id);
+    if (current.touch) navigator.vibrate?.(15);
+  }
+
+  function end() {
+    const current = drag.current;
+    if (current?.timer) window.clearTimeout(current.timer);
+    drag.current = null;
+    setDraggingId(null);
+    if (!current?.active) return;
+    swallowClick.current = true;
+    window.setTimeout(() => (swallowClick.current = false), 120);
+    const el = current.el;
+    el.style.transition = SETTLE;
+    el.style.transform = "";
+    const done = () => {
+      el.style.transition = "";
+      el.style.zIndex = "";
+      el.removeEventListener("transitionend", done);
+    };
+    el.addEventListener("transitionend", done);
+    window.setTimeout(done, 300);
+  }
+
+  function onPointerDown(event: React.PointerEvent<HTMLElement>, id: string) {
+    const el = event.currentTarget;
+    const list = el.parentElement;
+    if (event.button !== 0 || !list || drag.current) return;
+    const touch = event.pointerType === "touch";
+    const box = list.getBoundingClientRect();
+    drag.current = {
+      id,
+      el,
+      list,
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      grabX: event.clientX - box.left - el.offsetLeft,
+      grabY: event.clientY - box.top - el.offsetTop,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      touch,
+      active: false,
+      timer: touch ? window.setTimeout(start, 300) : undefined,
+    };
+  }
+
+  function onPointerMove(event: React.PointerEvent<HTMLElement>) {
+    const current = drag.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    current.pointerX = event.clientX;
+    current.pointerY = event.clientY;
+    if (!current.active) {
+      const moved = Math.hypot(event.clientX - current.x, event.clientY - current.y);
+      // Doigt qui bouge avant la fin de l'appui long : c'est un défilement, pas un glisser.
+      if (current.touch && moved > 8) end();
+      else if (!current.touch && moved > 6) start();
+      return;
+    }
+    event.preventDefault();
+    place();
+    // Case survolée, d'après la place des cases dans la liste (sans leurs animations).
+    const box = current.list.getBoundingClientRect();
+    const px = event.clientX - box.left;
+    const py = event.clientY - box.top;
+    const over = cells(current.list).find(
+      (el) =>
+        el !== current.el &&
+        px >= el.offsetLeft &&
+        px < el.offsetLeft + el.offsetWidth &&
+        py >= el.offsetTop &&
+        py < el.offsetTop + el.offsetHeight,
+    )?.dataset.sortId;
+    if (!over) return;
+    flip.current = new Map(
+      cells(current.list).map((el) => [el.dataset.sortId ?? "", el.getBoundingClientRect()]),
+    );
+    onMove(current.id, over);
+  }
+
+  // Après un déplacement : chaque case repart de son ancienne position et glisse vers la nouvelle.
+  const orderKey = order.join("|");
+  useLayoutEffect(() => {
+    const before = flip.current;
+    flip.current = null;
+    const current = drag.current;
+    if (!before || !current) return;
+    for (const el of cells(current.list)) {
+      if (el === current.el) continue;
+      const from = before.get(el.dataset.sortId ?? "");
+      if (!from) continue;
+      el.style.transition = "none";
+      el.style.transform = "";
+      const to = el.getBoundingClientRect();
+      const dx = from.left - to.left;
+      const dy = from.top - to.top;
+      if (!dx && !dy) continue;
+      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      void el.offsetWidth;
+      el.style.transition = SETTLE;
+      el.style.transform = "";
+    }
+    place();
+  }, [orderKey]);
+
+  // Pendant un glisser au doigt, la page ne doit pas défiler.
+  useEffect(() => {
+    const block = (event: TouchEvent) => {
+      if (drag.current?.active) event.preventDefault();
+    };
+    document.addEventListener("touchmove", block, { passive: false });
+    return () => document.removeEventListener("touchmove", block);
+  }, []);
+
+  const cellProps = (id: string) => ({
+    "data-sort-id": id,
+    onPointerDown: (event: React.PointerEvent<HTMLElement>) => onPointerDown(event, id),
+    onPointerMove,
+    onPointerUp: end,
+    onPointerCancel: end,
+    onClickCapture: (event: React.MouseEvent) => {
+      if (!swallowClick.current) return;
+      swallowClick.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    onContextMenu: (event: React.MouseEvent) => {
+      if (drag.current) event.preventDefault();
+    },
+  });
+  return { draggingId, cellProps };
+}
+
+// Image (ou emoji) d'un objet, entourée d'un liseré à la couleur de sa rareté.
 function ItemIcon({ item, size }: { item: ItemDef; size: number }) {
-  if (!ITEM_IMAGES.has(item.id)) return <>{item.icon}</>;
   return (
-    <img
-      className="item-img"
-      src={`${import.meta.env.BASE_URL}items/${item.id}.svg`}
-      alt=""
-      width={size}
-      height={size}
-      draggable={false}
-    />
+    <span
+      className={`item-frame rarity-${item.rarity}`}
+      title={RARITY_LABELS[item.rarity]}
+    >
+      {ITEM_IMAGES.has(item.id) ? (
+        <img
+          className="item-img"
+          src={`${import.meta.env.BASE_URL}items/${item.id}.svg`}
+          alt=""
+          width={size}
+          height={size}
+          draggable={false}
+        />
+      ) : (
+        item.icon
+      )}
+    </span>
   );
 }
 
@@ -6151,6 +6666,11 @@ function ItemBagPanel({
   team,
   activeBall,
   activeShiny,
+  activeBribe,
+  activeRepel,
+  activeLoot,
+  order,
+  onReorder,
   onUse,
   onActivate,
 }: {
@@ -6158,6 +6678,12 @@ function ItemBagPanel({
   team: InventoryChampion[];
   activeBall?: string;
   activeShiny?: string;
+  activeBribe?: string;
+  activeRepel?: string;
+  activeLoot?: string;
+  // Ordre rangé par le joueur (identifiants), et son enregistrement après un glisser-déposer.
+  order?: string[];
+  onReorder: (order: string[]) => void;
   onUse: (item: string, championId: string) => void;
   onActivate: (item: string) => void;
 }) {
@@ -6173,7 +6699,30 @@ function ItemBagPanel({
   useEffect(() => {
     localStorage.setItem(BAG_OPEN_STORAGE_KEY, open ? "1" : "0");
   }, [open]);
-  const owned = ITEMS.filter((item) => (items[item.id] ?? 0) > 0);
+  // Objets possédés, dans l'ordre rangé par le joueur ; un objet jamais rangé va à la fin.
+  const rank = (id: string) => {
+    const index = order?.indexOf(id) ?? -1;
+    return index < 0 ? Infinity : index;
+  };
+  const owned = ITEMS.filter((item) => (items[item.id] ?? 0) > 0)
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => rank(a.item.id) - rank(b.item.id) || a.index - b.index)
+    .map(({ item }) => item);
+  const ownedIds = owned.map((item) => item.id);
+  const { draggingId, cellProps } = useDragSort(ownedIds, (id, overId) => {
+    const next = [...ownedIds];
+    const from = next.indexOf(id);
+    const to = next.indexOf(overId);
+    if (from < 0 || to < 0) return;
+    next.splice(to, 0, ...next.splice(from, 1));
+    // Les objets plus possédés gardent leur place à la fin, pour la retrouver s'ils reviennent.
+    onReorder([...next, ...(order ?? []).filter((other) => !next.includes(other))]);
+  });
+  // Objet à valider avant d'être utilisé : activé, ou utilisé sur le champion choisi.
+  const [confirming, setConfirming] = useState<{
+    item: ItemDef;
+    champion?: InventoryChampion;
+  } | null>(null);
 
   // Deux parties : les balls (capture, prochaine partie), puis les potions (champions, shiny).
   const groups = [
@@ -6199,20 +6748,39 @@ function ItemBagPanel({
   // du champion. Au doigt, sans survol, un premier appui montre la bulle et le second agit.
   function renderItem(item: ItemDef) {
     const activable = isActivable(item);
-    const taken = isBall(item) ? activeBall : activeShiny;
+    const taken = isBall(item)
+      ? activeBall
+      : isBribe(item)
+        ? activeBribe
+        : isRepel(item)
+          ? activeRepel
+          : isLoot(item)
+            ? activeLoot
+            : activeShiny;
     const usable = activable ? !taken : team.some((champion) => itemUsable(item, champion));
     const tipId = `${bodyId}-${item.id}`;
     const action = !usable
       ? activable
         ? isBall(item)
           ? "Une ball est déjà active pour la prochaine partie"
-          : "Une potion shiny est déjà active pour le prochain champion"
+          : isBribe(item)
+            ? "Un pot-de-vin est déjà versé pour la prochaine partie"
+            : isRepel(item)
+              ? "Un Spray n' Pray est déjà prêt pour la prochaine partie"
+              : isLoot(item)
+                ? "Un Dyson aspire déjà les objets de tes prochaines parties"
+              : "Une potion shiny est déjà active pour le prochain champion"
         : "Aucun champion n'en a besoin pour l'instant"
       : activable
         ? "Clic : activer"
         : "Clic : choisir le champion";
     return (
-      <li key={item.id}>
+      <li
+        key={item.id}
+        className={draggingId === item.id ? "dragging" : undefined}
+        title="Glisser pour changer l'ordre"
+        {...cellProps(item.id)}
+      >
         <button
           type="button"
           className={`item-tile ${itemKind(item)}${usable ? "" : " unusable"}${
@@ -6236,8 +6804,7 @@ function ItemBagPanel({
               setUsing(item);
               return;
             }
-            onActivate(item.id);
-            setNotice(`${item.icon} ${item.name} activée : ${activeEffect(item)}.`);
+            setConfirming({ item });
           }}
         >
           <ItemIcon item={item} size={72} />
@@ -6246,6 +6813,9 @@ function ItemBagPanel({
           </b>
           <span className="item-tip" role="tooltip" id={tipId}>
             <strong>{item.name}</strong>
+            <small className={`item-rarity rarity-${item.rarity}`}>
+              {RARITY_LABELS[item.rarity]}
+            </small>
             <span>{item.description}</span>
             <em>{action}</em>
           </span>
@@ -6287,7 +6857,7 @@ function ItemBagPanel({
       {/* Contenu repliable (les objets actifs restent visibles au-dessus, même sac fermé). */}
       <div className="item-bag-body" id={bodyId} aria-hidden={!open}>
         <div className="item-bag-inner">
-          <div className="item-bag-groups">
+          <div className={`item-bag-groups${draggingId ? " is-dragging" : ""}`}>
             {groups.map((group) => (
               <div className="item-bag-group" key={group.key}>
                 <h3>
@@ -6325,17 +6895,123 @@ function ItemBagPanel({
           item={using}
           team={team}
           onPick={(champion) => {
-            onUse(using.id, champion.id);
-            const after = applyItem(using, champion);
-            setNotice(
-              `${using.icon} ${using.name} utilisé sur ${champion.name} : fatigue ${after.overexposure}/${MAX_OVEREXPOSURE}, ennui ${after.boredom}/${MAX_BOREDOM}${champion.exhausted && !after.exhausted ? ", il n'est plus épuisé" : ""}.`,
-            );
+            setConfirming({ item: using, champion });
             setUsing(null);
           }}
           onClose={() => setUsing(null)}
         />
       )}
+      {confirming && (
+        <ItemConfirmDialog
+          item={confirming.item}
+          champion={confirming.champion}
+          onConfirm={() => {
+            const { item, champion } = confirming;
+            setConfirming(null);
+            if (champion) {
+              onUse(item.id, champion.id);
+              const after = applyItem(item, champion);
+              setNotice(
+                `${item.icon} ${item.name} utilisé sur ${champion.name} : fatigue ${after.overexposure}/${maxFatigueOf(champion)}, ennui ${after.boredom}/${maxBoredomOf(champion)}${champion.exhausted && !after.exhausted ? ", il n'est plus épuisé" : ""}.`,
+              );
+            } else {
+              onActivate(item.id);
+              setNotice(`${item.icon} ${item.name} activée : ${activeEffect(item)}.`);
+            }
+          }}
+          onBack={
+            confirming.champion
+              ? () => {
+                  setUsing(confirming.item);
+                  setConfirming(null);
+                }
+              : undefined
+          }
+          onClose={() => setConfirming(null)}
+        />
+      )}
     </section>
+  );
+}
+
+// Validation avant d'utiliser un objet : ce qu'il va faire, puis Valider ou Annuler. Sur un
+// champion, l'effet est détaillé (jauges avant → après).
+function ItemConfirmDialog({
+  item,
+  champion,
+  onConfirm,
+  onBack,
+  onClose,
+}: {
+  item: ItemDef;
+  champion?: InventoryChampion;
+  onConfirm: () => void;
+  onBack?: () => void; // retour au choix du champion
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const after = champion ? applyItem(item, champion) : undefined;
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal item-modal item-confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="item-confirm-title"
+        aria-describedby="item-confirm-effect"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+        <div className="eyebrow">VALIDATION</div>
+        <div className="item-confirm-art">
+          <ItemIcon item={item} size={88} />
+          {champion && (
+            <>
+              <span className="item-confirm-arrow" aria-hidden="true">
+                →
+              </span>
+              <img src={imageUrl(champion.id)} alt="" />
+            </>
+          )}
+        </div>
+        <h2 id="item-confirm-title">
+          {champion
+            ? `Utiliser ${item.name} sur ${champion.name} ?`
+            : `${isBall(item) ? "Activer" : "Utiliser"} ${item.name} ?`}
+        </h2>
+        <p id="item-confirm-effect">
+          {champion && after ? (
+            <>
+              Fatigue {champion.overexposure} → <strong>{after.overexposure}</strong>/
+              {maxFatigueOf(champion)} · Ennui {champion.boredom} → <strong>{after.boredom}</strong>/
+              {maxBoredomOf(champion)}
+              {champion.exhausted && !after.exhausted ? " · il n'est plus épuisé" : ""}
+            </>
+          ) : (
+            <>
+              {activeEffect(item).replace(/^./, (letter) => letter.toUpperCase())}. L'objet quitte
+              le sac dès l'activation.
+            </>
+          )}
+        </p>
+        <div className="item-confirm-actions">
+          <button className="primary-button" onClick={onConfirm} autoFocus>
+            <Icon name="check" />
+            Valider
+          </button>
+          <button className="wheel-link" onClick={onBack ?? onClose}>
+            {onBack ? "Choisir un autre champion" : "Annuler"}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -6388,7 +7064,7 @@ function ItemUseDialog({
                     <strong>{champion.name}</strong>
                     <small>
                       {champion.exhausted ? "Épuisé · " : ""}Fatigue {champion.overexposure}/
-                      {MAX_OVEREXPOSURE} · Ennui {champion.boredom}/{MAX_BOREDOM}
+                      {maxFatigueOf(champion)} · Ennui {champion.boredom}/{maxBoredomOf(champion)}
                     </small>
                   </span>
                 </button>
@@ -6460,7 +7136,7 @@ function StreakRewardDialog({
                 {(drawn.shinyChance ?? SHINY_PERCENT) > SHINY_PERCENT
                   ? " avec ta potion"
                   : " à chaque capture"}
-                .
+                . Il arrive directement niveau {SHINY_START_LEVEL}.
               </p>
             )}
             <p className="wheel-hint">
@@ -6548,15 +7224,15 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                   {reason === "defeat"
                     ? "Défaite sur la game : votre champion est perdu."
                     : reason === "overexposed"
-                      ? `Fatigue au-delà de ${MAX_OVEREXPOSURE} : votre champion est supprimé.`
+                      ? `Fatigue au-delà de ${maxFatigueOf(champion)} : votre champion est supprimé.`
                       : reason === "exhausted"
                         ? "Joué alors qu'il était épuisé : votre champion est mort d'épuisement."
                         : "Votre champion s'est enfui car il s'est senti délaissé."}
                 </p>
                 <em>
                   Niv. {levelOf(champion)} · {champion.games} partie{champion.games > 1 ? "s" : ""}
-                  {lossPenalty(levelOf(champion)) > 0 &&
-                    ` · ${signed(-lossPenalty(levelOf(champion)))} points`}
+                  {penaltyOf(champion) > 0 &&
+                    ` · ${signed(-penaltyOf(champion))} points`}
                 </em>
               </div>
             </li>
@@ -7287,6 +7963,7 @@ export default function App({ account }: { account: Account }) {
         steps: [],
         drops: [],
         games,
+        lootUsed: 0,
       },
       scoreAfter: latest.current.runLog.current.points ?? 0,
     });
@@ -7717,12 +8394,12 @@ export default function App({ account }: { account: Account }) {
     commitInventory(
       latest.current.inventory.filter((champion) => champion.id !== championId),
       [toLost(removed, Date.now(), "removed")],
-      -lossPenalty(levelOf(removed)),
+      -penaltyOf(removed),
       0,
       [
         {
           at: Date.now(),
-          delta: -lossPenalty(levelOf(removed)),
+          delta: -penaltyOf(removed),
           label: `${removed.name} retiré de l'équipe`,
         },
       ],
@@ -7736,14 +8413,29 @@ export default function App({ account }: { account: Account }) {
     const hadSubstitute = loadSubstitute() !== null;
     const active = latest.current.runLog.current.activeBall;
     const activeDef = active && itemDef(active.item);
-    const { notice: wheelUpdate, ballUsed } = updateWheelFromMatches(
+    const repel = latest.current.runLog.current.activeRepel;
+    const repelDef = repel && itemDef(repel.item);
+    const { notice: wheelUpdate, ballUsed, repelUsed } = updateWheelFromMatches(
       matches,
       latest.current.championCatalog,
       latest.current.inventory,
       excluded,
       activeDef ? { def: activeDef, at: active.at } : undefined,
+      repelDef ? { def: repelDef, at: repel.at } : undefined,
     );
     let notice = wheelUpdate;
+    // Répulsif actif : consommé par la prochaine partie synchronisée, comme une ball.
+    if (repelUsed) {
+      setRunLog((log) => ({ ...log, current: { ...log.current, activeRepel: undefined } }));
+      if (!notice && repelDef) {
+        notice = {
+          title: "Spray n' Pray utilisé",
+          lines: [
+            `${repelDef.icon} ${repelDef.name} utilisé, mais sans effet : ta dernière partie ne remplit pas la roue.`,
+          ],
+        };
+      }
+    }
     // Ball active : consommée par la prochaine partie synchronisée, quelle qu'elle soit.
     if (ballUsed) {
       setRunLog((log) => ({ ...log, current: { ...log.current, activeBall: undefined } }));
@@ -7868,7 +8560,10 @@ export default function App({ account }: { account: Account }) {
     setSyncReport(null);
 
     try {
-      const data = await fetchHistory(account, region, controller.signal, loadStoredHistory());
+      const fetched = await fetchHistory(account, region, controller.signal, loadStoredHistory());
+      // Pot-de-vin actif : la première partie jouée après son versement voit sa note gonflée
+      // avant tout le reste (historique, roue, objets trouvés), puis il est consommé.
+      const { data, bribeLine } = applyActiveBribe(fetched);
       const now = Date.now();
       try {
         // L'onglet Historique affiche ainsi les mêmes parties que celles qui viennent d'être comptées.
@@ -7909,6 +8604,7 @@ export default function App({ account }: { account: Account }) {
           tone: "ok",
           title: "Historique actualisé",
           lines: [
+            ...(bribeLine ? [bribeLine] : []),
             {
               kind: "info",
               text: latest.current.runLog.current.lastChance
@@ -7921,10 +8617,34 @@ export default function App({ account }: { account: Account }) {
       }
 
       const currentLog = latest.current.runLog.current;
-      const outcome = applyMatches(current, data, new Set(loadSubstituteMatches()), {
-        winStreak: currentLog.winStreak ?? 0,
-        streakReward: currentLog.streakReward ?? false,
-      });
+      const loot = currentLog.activeLoot;
+      const lootDef = loot && itemDef(loot.item);
+      const outcome = applyMatches(
+        current,
+        data,
+        new Set(loadSubstituteMatches()),
+        {
+          winStreak: currentLog.winStreak ?? 0,
+          streakReward: currentLog.streakReward ?? false,
+        },
+        loot && lootDef ? { at: loot.at, left: loot.left, percent: lootPercent(lootDef) } : undefined,
+      );
+      // Aspirateur : décompte des parties aspirées, retiré quand il n'en reste plus.
+      let lootLine: SyncReport["lines"][number] | undefined;
+      if (loot && lootDef && outcome.lootUsed > 0) {
+        const left = loot.left - outcome.lootUsed;
+        setRunLog((log) => ({
+          ...log,
+          current: {
+            ...log.current,
+            activeLoot: left > 0 ? { ...loot, left } : undefined,
+          },
+        }));
+        lootLine = {
+          kind: "info",
+          text: `${lootDef.icon} ${lootDef.name} : ${lootPercent(lootDef)} % de chance d'objet sur ${outcome.lootUsed} partie${outcome.lootUsed > 1 ? "s" : ""}${left > 0 ? `, encore ${left} partie${left > 1 ? "s" : ""}` : ", il est vide"}.`,
+        };
+      }
       // Une partie qui a déjà donné son objet n'en redonne pas.
       const alreadyDropped = new Set(currentLog.droppedMatches ?? []);
       outcome.drops = outcome.drops.filter((drop) => !alreadyDropped.has(drop.matchId));
@@ -7986,7 +8706,10 @@ export default function App({ account }: { account: Account }) {
         0,
         (latest.current.runLog.current.points ?? 0) + pointsTotal(outcome.points),
       );
-      setSyncReport(buildSyncReport(outcome, scoreAfter, lastChance));
+      const report = buildSyncReport(outcome, scoreAfter, lastChance);
+      if (lootLine) report.lines.unshift(lootLine);
+      if (bribeLine) report.lines.unshift(bribeLine);
+      setSyncReport(report);
       if (outcome.fled.length) setFledAlert(outcome.fled);
       if (outcome.games.length) setRecap({ outcome, scoreAfter });
     } catch (caught) {
@@ -8000,6 +8723,50 @@ export default function App({ account }: { account: Account }) {
     } finally {
       if (!controller.signal.aborted) setSyncing(false);
     }
+  }
+
+  // Pot-de-vin actif (objet MVP) : appliqué à la première partie jouée après son versement, qui
+  // le consomme (même si la note achetée ne suffit pas à voler le badge).
+  function applyActiveBribe(data: HistoryResult): {
+    data: HistoryResult;
+    bribeLine?: SyncReport["lines"][number];
+  } {
+    const active = latest.current.runLog.current.activeBribe;
+    const def = active && itemDef(active.item);
+    if (!active || !def) return { data };
+    const target = data.matches
+      .filter((match) => !match.remake && match.playedAt > active.at && !match.rating?.bribe)
+      .sort((first, second) => first.playedAt - second.playedAt)[0];
+    if (!target) return { data };
+    setRunLog((log) => ({ ...log, current: { ...log.current, activeBribe: undefined } }));
+    if (!target.rating) {
+      return {
+        data,
+        bribeLine: {
+          kind: "info",
+          text: `${def.icon} ${def.name} versé pour rien : pas de note pour ta partie avec ${target.championName}.`,
+        },
+      };
+    }
+    const bribed = bribeMatch(target, bribeBonus(def));
+    const before = target.rating.badge;
+    const after = bribed.rating?.badge;
+    const score = ratingOutOf100(bribed.rating!.score, bribed.rating!.scale);
+    return {
+      data: {
+        ...data,
+        matches: data.matches.map((match) => (match.id === target.id ? bribed : match)),
+      },
+      bribeLine: {
+        kind: after && !before ? "level" : "info",
+        text:
+          after && !before
+            ? `${def.icon} ${def.name} (Most Valuable Payer) : note gonflée à ${score}/100, tu voles l'${after} !`
+            : before
+              ? `${def.icon} ${def.name} versé pour rien : tu étais déjà ${before} (note ${score}/100).`
+              : `${def.icon} ${def.name} versé, mais l'arbitre n'a pas tout vu : note ${score}/100, pas de ${target.win ? "MVP" : "ACE"}.`,
+      },
+    };
   }
 
   // Utilise un objet du sac sur un champion de l'équipe.
@@ -8201,14 +8968,23 @@ export default function App({ account }: { account: Account }) {
     const log = latest.current.runLog;
     const def = itemDef(item);
     if (!def || !isActivable(def) || (log.current.items?.[item] ?? 0) <= 0) return;
-    const slot = isBall(def) ? "activeBall" : "activeShiny";
+    const slot = isBall(def)
+      ? "activeBall"
+      : isBribe(def)
+        ? "activeBribe"
+        : isRepel(def)
+          ? "activeRepel"
+          : isLoot(def)
+            ? "activeLoot"
+            : "activeShiny";
     if (log.current[slot]) return;
     setRunLog((state) => ({
       ...state,
       current: {
         ...state.current,
         items: { ...state.current.items, [item]: (state.current.items?.[item] ?? 0) - 1 },
-        [slot]: { item, at: Date.now() },
+        // L'aspirateur dure plusieurs parties : on garde le compte de celles qui restent.
+        [slot]: { item, at: Date.now(), ...(slot === "activeLoot" ? { left: LOOT_GAMES } : {}) },
       },
     }));
   }
@@ -8431,7 +9207,14 @@ export default function App({ account }: { account: Account }) {
       {/* Objets activés (ball, potion shiny) : rappel sur toutes les pages, sous l'en-tête. */}
       {run.started && SHOW_ITEMS && (
         <ActiveItemsStrip
-          ids={[runLog.current.activeBall?.item, runLog.current.activeShiny?.item]}
+          ids={[
+            runLog.current.activeBall?.item,
+            runLog.current.activeShiny?.item,
+            runLog.current.activeBribe?.item,
+            runLog.current.activeRepel?.item,
+            runLog.current.activeLoot?.item,
+          ]}
+          notes={lootNote(runLog.current.activeLoot)}
           onOpenBag={() => setPage("inventory")}
         />
       )}
@@ -8551,7 +9334,8 @@ export default function App({ account }: { account: Account }) {
                     <strong>Shiny</strong>
                     <p>
                       {formatPercent(SHINY_PERCENT)} de chance qu'un champion capturé soit shiny :
-                      version rare aux couleurs différentes
+                      version rare aux couleurs différentes, qui arrive directement niveau{" "}
+                      {SHINY_START_LEVEL} et supporte +{SHINY_LIMIT_BONUS} d'ennui et de fatigue
                     </p>
                   </div>
                 </div>
@@ -8566,7 +9350,8 @@ export default function App({ account }: { account: Account }) {
                         {ITEM_DROP_PERCENT}% de chance par victoire, garanti en MVP/ACE,{" "}
                         {DEFEAT_ITEM_DROP_PERCENT}% par défaite · à utiliser
                         sur ton équipe (fatigue, ennui), balls à activer pour la prochaine partie
-                        (+% de capture) ou potion pour le prochain champion (+% de shiny)
+                        (+% de capture, ou capture au choix avec la Ball Sac), potion pour le prochain champion (+% de shiny) ou pot-de-vin
+                        MVP pour gonfler ta note de fin de partie
                       </p>
                     </div>
                   </div>
@@ -8786,6 +9571,13 @@ export default function App({ account }: { account: Account }) {
               team={inventory}
               activeBall={runLog.current.activeBall?.item}
               activeShiny={runLog.current.activeShiny?.item}
+              activeBribe={runLog.current.activeBribe?.item}
+              activeRepel={runLog.current.activeRepel?.item}
+              activeLoot={runLog.current.activeLoot?.item}
+              order={runLog.current.itemOrder}
+              onReorder={(itemOrder) =>
+                setRunLog((log) => ({ ...log, current: { ...log.current, itemOrder } }))
+              }
               onUse={consumeItem}
               onActivate={activateItem}
             />

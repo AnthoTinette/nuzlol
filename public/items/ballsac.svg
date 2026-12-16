@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 128 128">
+  <!-- Ball Sac : bourse en cuir cousu, fermée d'un cordon noué, pleine à craquer de balls (rouges,
+       bleues, violettes) qui dépassent de l'ouverture ; une ball a roulé à côté. Écusson de ball
+       repoussé dans le cuir. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="80%">
+      <stop offset="0" stop-color="#5a3a1e"/>
+      <stop offset="0.5" stop-color="#22140a"/>
+      <stop offset="1" stop-color="#080402"/>
+    </radialGradient>
+    <radialGradient id="aura" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ffcf8a" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#ffcf8a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="leather" cx="38%" cy="35%" r="80%">
+      <stop offset="0" stop-color="#c98a4e"/>
+      <stop offset="0.5" stop-color="#8f5426"/>
+      <stop offset="1" stop-color="#4a250c"/>
+    </radialGradient>
+    <linearGradient id="collar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b87a42"/>
+      <stop offset="1" stop-color="#6e3d16"/>
+    </linearGradient>
+    <linearGradient id="rope" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f0d9a0"/>
+      <stop offset="1" stop-color="#9a7434"/>
+    </linearGradient>
+    <radialGradient id="ballShade" cx="35%" cy="30%" r="75%">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.55"/>
+      <stop offset="0.35" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.45"/>
+    </radialGradient>
+    <radialGradient id="vignette" cx="50%" cy="50%" r="72%">
+      <stop offset="0.6" stop-color="#000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0.75"/>
+    </radialGradient>
+    <filter id="blur3"><feGaussianBlur stdDeviation="3"/></filter>
+
+    <!-- Ball de rayon 10 centrée sur l'origine ; sa couleur vient de `color` sur le <use>. -->
+    <g id="ball">
+      <circle r="10" fill="#f1efe9"/>
+      <path d="M-10 0 A10 10 0 0 1 10 0 Z" fill="currentColor"/>
+      <circle r="10" fill="url(#ballShade)"/>
+      <rect x="-10" y="-1.3" width="20" height="2.6" fill="#1a1a1a"/>
+      <circle r="10" fill="none" stroke="#1a1a1a" stroke-width="1.2"/>
+      <circle r="3.3" fill="#f6f4ee" stroke="#1a1a1a" stroke-width="1.2"/>
+      <circle r="1.5" fill="none" stroke="#9a968c" stroke-width="0.6"/>
+    </g>
+  </defs>
+
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <circle cx="64" cy="70" r="54" fill="url(#aura)"/>
+  <ellipse cx="64" cy="117" rx="44" ry="5" fill="#000" opacity="0.65" filter="url(#blur3)"/>
+
+  <!-- Intérieur sombre de l'ouverture, derrière les balls. -->
+  <ellipse cx="64" cy="45" rx="36" ry="9" fill="#2a1406"/>
+
+  <!-- Balls qui débordent du sac. -->
+  <use href="#ball" xlink:href="#ball" transform="translate(44 40) scale(1.15)" color="#3d6fd8"/>
+  <use href="#ball" xlink:href="#ball" transform="translate(86 40) scale(1.1)" color="#8b4fd0"/>
+  <use href="#ball" xlink:href="#ball" transform="translate(64 30) scale(1.3)" color="#d8392f"/>
+  <use href="#ball" xlink:href="#ball" transform="translate(56 46) scale(1.0) rotate(-18)" color="#d8392f"/>
+  <use href="#ball" xlink:href="#ball" transform="translate(76 47) scale(1.0) rotate(16)" color="#3d6fd8"/>
+
+  <!-- Corps du sac en cuir. -->
+  <path d="M40 54 C 28 62, 16 78, 18 96 C 20 112, 40 118, 64 118 C 88 118, 108 112, 110 96 C 112 78, 100 62, 88 54 Z"
+        fill="url(#leather)" stroke="#2e1606" stroke-width="1.5"/>
+  <!-- Coutures. -->
+  <g fill="none" stroke="#f0d2a0" stroke-width="1" stroke-dasharray="2.5 2" opacity="0.75">
+    <path d="M38 62 C 28 72, 23 84, 24 96 C 26 108, 40 113, 52 114"/>
+    <path d="M90 62 C 100 72, 105 84, 104 96 C 102 108, 88 113, 76 114"/>
+  </g>
+  <!-- Plis du cuir. -->
+  <g fill="none" stroke="#3a1c08" stroke-width="1.2" opacity="0.55" stroke-linecap="round">
+    <path d="M48 62 C 46 70, 44 78, 46 86"/>
+    <path d="M82 62 C 84 70, 86 78, 84 86"/>
+    <path d="M64 64 C 63 70, 63 74, 64 78"/>
+  </g>
+  <!-- Reflet. -->
+  <path d="M30 80 C 30 72, 34 66, 40 62" fill="none" stroke="#f2c08a" stroke-width="3" stroke-linecap="round" opacity="0.45"/>
+
+  <!-- Écusson de ball repoussé dans le cuir. -->
+  <g transform="translate(64 96)">
+    <circle r="12" fill="#7a4219" stroke="#f0d2a0" stroke-width="1" stroke-dasharray="2 1.6"/>
+    <circle r="8.5" fill="none" stroke="#3a1c08" stroke-width="1.4"/>
+    <path d="M-8.5 0 H -2.8 M2.8 0 H 8.5" stroke="#3a1c08" stroke-width="1.4"/>
+    <circle r="2.8" fill="none" stroke="#3a1c08" stroke-width="1.4"/>
+    <path d="M-6 -5 A8.5 8.5 0 0 1 3 -8" fill="none" stroke="#d9a46a" stroke-width="1" opacity="0.8"/>
+  </g>
+
+  <!-- Lèvre avant du col, qui passe devant les balls. -->
+  <path d="M26 44 C 34 52, 44 54, 64 54 C 84 54, 94 52, 102 44 C 100 52, 94 56, 88 57 L 40 57 C 34 56, 28 52, 26 44 Z"
+        fill="url(#collar)" stroke="#2e1606" stroke-width="1.2"/>
+
+  <!-- Cordon noué et ses glands. -->
+  <path d="M38 57 C 52 61, 76 61, 90 57 L 90 61 C 76 65, 52 65, 38 61 Z" fill="url(#rope)" stroke="#5a3d0c" stroke-width="0.8"/>
+  <g fill="none" stroke="#7a5a20" stroke-width="0.6" opacity="0.8">
+    <path d="M44 58.6 L 46 62.4 M50 59.6 L 52 63.4 M56 60.2 L 58 64 M70 60.2 L 72 64 M76 59.6 L 78 63.4 M82 58.6 L 84 62.4"/>
+  </g>
+  <path d="M62 62 C 58 70, 54 76, 52 82" fill="none" stroke="url(#rope)" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M66 62 C 70 70, 74 76, 77 82" fill="none" stroke="url(#rope)" stroke-width="2.4" stroke-linecap="round"/>
+  <ellipse cx="64" cy="62" rx="5" ry="4" fill="url(#rope)" stroke="#5a3d0c" stroke-width="0.8"/>
+  <path d="M49 82 L 55 82 L 56 90 L 48 90 Z" fill="#d8392f" stroke="#5a1a12" stroke-width="0.8"/>
+  <path d="M74 82 L 80 82 L 81 90 L 73 90 Z" fill="#d8392f" stroke="#5a1a12" stroke-width="0.8"/>
+
+  <!-- Ball tombée du sac. -->
+  <use href="#ball" xlink:href="#ball" transform="translate(108 108) scale(0.95) rotate(28)" color="#8b4fd0"/>
+
+  <!-- Éclats. -->
+  <g>
+    <circle cx="20" cy="26" r="5" fill="#ffd59a" opacity="0.45" filter="url(#blur3)"/>
+    <path d="M20 19 L21.5 24.5 L27 26 L21.5 27.5 L20 33 L18.5 27.5 L13 26 L18.5 24.5 Z" fill="#fff1d6"/>
+    <path d="M106 22 L107 25 L110 26 L107 27 L106 30 L105 27 L102 26 L105 25 Z" fill="#fff1d6"/>
+  </g>
+
+  <rect width="128" height="128" fill="url(#vignette)"/>
+</svg>

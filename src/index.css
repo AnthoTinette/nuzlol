@@ -587,6 +587,24 @@ main {
   --item-accent: var(--bag-teal);
 }
 
+/* Pot-de-vin (objet MVP) : or de billet de banque, un peu louche. */
+/* Aspirateur (Dyson) : violet néon. */
+.item-active.loot {
+  --item-accent: #9b5cf0;
+}
+
+/* Répulsif (Spray n' Pray) : rouge piment. */
+.item-active.repel {
+  --item-accent: #e0482a;
+}
+
+.item-active.bribe {
+  --item-accent: #c9a227;
+  background:
+    linear-gradient(100deg, rgba(232, 196, 90, 0.2), rgba(90, 160, 90, 0.16)),
+    var(--surface);
+}
+
 .item-active-icon {
   flex: none;
   font-size: 22px;
@@ -617,11 +635,19 @@ main {
 }
 
 /* Balls et potions côte à côte quand la place le permet. */
+/* Balls à gauche, juste assez large pour leurs 4 cases (4 × 76px + 3 écarts de 10px) ; les
+   potions, plus nombreuses, prennent le reste. Sur écran étroit, les deux parties s'empilent. */
 .item-bag-groups {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  grid-template-columns: calc(4 * 76px + 3 * 10px) minmax(0, 1fr);
   gap: 20px 28px;
   padding: 18px 20px 20px;
+}
+
+@media (max-width: 760px) {
+  .item-bag-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .item-bag-group h3 {
@@ -659,12 +685,75 @@ main {
 }
 
 .item-bag-group ul {
+  position: relative; /* repère des cases pendant un glisser-déposer */
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* Glisser-déposer des objets : la case saisie flotte, les bulles se cachent pendant le geste. */
+.item-bag-group li {
+  position: relative;
+  touch-action: pan-y;
+}
+
+.item-bag-groups.is-dragging,
+.item-bag-groups.is-dragging .item-tile {
+  cursor: grabbing;
+}
+
+.item-bag-groups.is-dragging .item-tip {
+  display: none;
+}
+
+.item-bag-group li.dragging {
+  will-change: transform;
+}
+
+.item-bag-group li.dragging .item-tile {
+  box-shadow: 0 16px 30px rgb(0 0 0 / 0.4);
+}
+
+/* Validation avant d'utiliser un objet. */
+.item-confirm {
+  text-align: center;
+}
+
+.item-confirm-art {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin: 8px 0 14px;
+}
+
+.item-confirm-art .item-frame {
+  width: 88px;
+  height: 88px;
+}
+
+.item-confirm-art > img {
+  width: 88px;
+  height: 88px;
+  object-fit: cover;
+  object-position: 50% 20%;
+  border: 1px solid var(--line);
+}
+
+.item-confirm-arrow {
+  color: var(--muted);
+  font-size: 26px;
+  font-weight: 700;
+}
+
+.item-confirm-actions {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  margin-top: 16px;
 }
 
 /* Une case par objet, comme un emplacement de la boutique de League of Legends : l'illustration
@@ -698,6 +787,18 @@ main {
 
 .item-tile.shiny {
   --item-accent: #d88cf0;
+}
+
+.item-tile.bribe {
+  --item-accent: #d8b13a;
+}
+
+.item-tile.loot {
+  --item-accent: #a46ef5;
+}
+
+.item-tile.repel {
+  --item-accent: #ef5a2f;
 }
 
 .item-tile:hover,
@@ -761,10 +862,66 @@ main {
   filter: brightness(1.15) saturate(1.1);
 }
 
-/* Petites illustrations (bandeau « actif », titre de la fenêtre) : même cadre doré. */
-.item-active-icon .item-img,
-.item-modal .eyebrow .item-img {
-  border: 1px solid #785a28;
+/* Rareté : liseré gris (commun), bleu (rare), violet (épique) ou doré (légendaire) autour de
+   l'image de l'objet, partout où elle apparaît. */
+.rarity-common {
+  --rarity: #a3a8ad;
+}
+
+.rarity-rare {
+  --rarity: #3f8cff;
+}
+
+.rarity-epic {
+  --rarity: #b064f5;
+}
+
+.rarity-legendary {
+  --rarity: #f0b93a;
+}
+
+.item-frame {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  vertical-align: middle;
+  line-height: 1;
+}
+
+/* Le liseré est dessiné par-dessus l'image, pour ne pas en changer la taille. */
+.item-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow:
+    inset 0 0 0 2px var(--rarity),
+    inset 0 0 10px color-mix(in srgb, var(--rarity) 55%, transparent);
+}
+
+/* Grandes cases (sac, objet trouvé) : l'image remplit la case. */
+.item-tile .item-frame,
+.drop-art .item-frame {
+  display: grid;
+  width: 100%;
+  height: 100%;
+}
+
+/* Petites illustrations (bandeau « actif », titre de la fenêtre) : liseré plus fin. */
+.item-active-icon .item-frame::after,
+.item-modal .eyebrow .item-frame::after {
+  box-shadow:
+    inset 0 0 0 1.5px var(--rarity),
+    inset 0 0 4px color-mix(in srgb, var(--rarity) 55%, transparent);
+}
+
+/* Nom de la rareté dans la bulle d'un objet. */
+.item-rarity {
+  color: var(--rarity);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }
 
 .item-modal .eyebrow .item-img {
@@ -2994,6 +3151,108 @@ main {
   min-width: 260px;
 }
 
+/* Ball Sac : au lieu du bouton « Lancer », le joueur choisit le champion à capturer. */
+.wheel-pick {
+  width: min(100%, 560px);
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #b8873a;
+  border-left-width: 4px;
+  background: color-mix(in srgb, #b8873a 9%, var(--surface));
+}
+
+.wheel-pick-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14px;
+}
+
+.wheel-pick-title img {
+  flex: none;
+  border-radius: 6px;
+}
+
+.wheel-pick-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.wheel-pick-list button {
+  position: relative;
+  width: 100%;
+  height: 72px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: #111;
+  color: #fff;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    transform 160ms ease;
+}
+
+.wheel-pick-list button img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+  opacity: 0.8;
+}
+
+.wheel-pick-list button span {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 14px 8px 5px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.85));
+  font-size: 13px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.wheel-pick-list button:hover:not(:disabled),
+.wheel-pick-list button:focus-visible,
+.wheel-pick-list button.selected {
+  border-color: #e0b04a;
+  transform: translateY(-2px);
+}
+
+/* Spray n' Pray : même liste, en rouge piment ; survol = champion qu'on s'apprête à repousser. */
+.wheel-repel {
+  border-color: #d9482a;
+  background: color-mix(in srgb, #d9482a 9%, var(--surface));
+}
+
+.wheel-repel .wheel-pick-list button:hover:not(:disabled),
+.wheel-repel .wheel-pick-list button:focus-visible {
+  border-color: #ef5a2f;
+}
+
+.wheel-repel .wheel-pick-list button:hover:not(:disabled) img {
+  filter: sepia(0.6) saturate(2.5) hue-rotate(-20deg);
+}
+
+.wheel-pick-list button small {
+  display: block;
+  color: rgba(255, 255, 255, 0.75);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wheel-pick-list button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 /* Relance MVP / ACE : bouton doré qui pulse, pour qu'on ne passe pas à côté. */
 .primary-button.wheel-reroll {
   position: relative;
@@ -4086,7 +4345,9 @@ body.wheel-result-open #root {
 }
 
 .boredom i {
-  width: 16px;
+  /* 16px, mais les cases rétrécissent si la jauge est plus longue (shiny : +2 cases). */
+  flex: 0 1 16px;
+  min-width: 6px;
   height: 4px;
   background: rgba(255, 255, 255, 0.22);
 }
@@ -4672,6 +4933,21 @@ body.wheel-result-open #root {
 .drop-shiny .drop-art {
   border-color: #d9a8ff;
   box-shadow: 0 0 14px rgb(190 140 255 / 0.55);
+}
+
+.drop-loot .drop-art {
+  border-color: #a46ef5;
+  box-shadow: 0 0 14px rgb(164 110 245 / 0.5);
+}
+
+.drop-repel .drop-art {
+  border-color: #ef5a2f;
+  box-shadow: 0 0 14px rgb(239 90 47 / 0.5);
+}
+
+.drop-bribe .drop-art {
+  border-color: #e0bd4a;
+  box-shadow: 0 0 14px rgb(224 189 74 / 0.55);
 }
 
 .drop-ball .drop-art {
