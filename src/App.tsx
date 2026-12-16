@@ -1843,7 +1843,10 @@ function ChampionWheel({
   lastChance = false,
   onLastChanceLost,
   shinyBoost = 0,
+  onLog,
 }: {
+  // Journal : tirage tombé sur une entrée sans champion, champion repoussé.
+  onLog?: (entry: JournalInput) => void;
   catalog: Champion[];
   catalogLoading: boolean;
   // potion : la potion shiny active a compté dans le tirage (elle est alors consommée).
@@ -1936,6 +1939,14 @@ function ChampionWheel({
       setSpinning(false);
       // La bande revient sans animation sur la copie de repos : même image, même carte sous le repère.
       setRest(landing);
+      const won = pendingWinner.current;
+      if (won && !won.champion) {
+        onLog?.({
+          kind: "wheel",
+          text: `La roue tombe sur « ${won.name} »`,
+          detail: `${formatPercent(won.chance)} de chance · pas de capture`,
+        });
+      }
       setWinner(pendingWinner.current);
       setResultKey((key) => key + 1);
       setResultOpen(true);
@@ -2126,6 +2137,13 @@ function ChampionWheel({
   // restants, au prorata de leur part (« Dans le cul » garde la sienne).
   function repelChampion(entry: WheelEntry) {
     if (!spins?.repel || spins.used > 0 || spinning || !entry.champion) return;
+    onLog?.({
+      kind: "wheel",
+      item: "praynspray",
+      champion: entry.champion.id,
+      text: `${entry.name} repoussé de la roue`,
+      detail: `Spray n' Pray · ses ${formatPercent(percentOf(entry.weight))} partagés entre les autres champions`,
+    });
     setEntries((current) => {
       const others = current.filter((other) => other.champion && other.id !== entry.id);
       if (!others.length) return current;
@@ -4187,6 +4205,60 @@ function MatchHistory({
 
 const RUN_LOG_STORAGE_KEY = "rift-vault-run-log";
 
+// ---------- Journal ----------
+// Tout ce qui se passe dans le jeu, du plus récent au plus ancien : parties terminées, champions
+// capturés ou perdus, objets trouvés, activés, utilisés, achetés ou vendus, passages du marchand,
+// débuts et fins de run. Gardé d'une run à l'autre (les JOURNAL_MAX derniers événements).
+const JOURNAL_STORAGE_KEY = "rift-vault-journal";
+const JOURNAL_MAX = 1000;
+
+type JournalKind =
+  | "game-win"
+  | "game-loss"
+  | "level"
+  | "capture"
+  | "departed"
+  | "removed"
+  | "exhausted"
+  | "rested"
+  | "streak"
+  | "wheel"
+  | "drop"
+  | "activate"
+  | "use"
+  | "consumed"
+  | "buy"
+  | "sell"
+  | "merchant"
+  | "run-start"
+  | "run-end";
+
+type JournalEntry = {
+  id: string;
+  at: number; // moment de l'événement (fin de partie pour ce qui en découle)
+  kind: JournalKind;
+  text: string;
+  detail?: string;
+  item?: string; // objet concerné (image)
+  champion?: string; // champion concerné (image)
+  run?: number; // run en cours au moment de l'événement
+};
+
+// Ce que fournit l'appelant : l'identifiant, la date et la run sont complétés.
+type JournalInput = Omit<JournalEntry, "id" | "at" | "run"> & { at?: number; run?: number };
+
+function loadJournal(): JournalEntry[] {
+  try {
+    const saved = cloudStorage.getItem(JOURNAL_STORAGE_KEY);
+    const parsed = saved ? (JSON.parse(saved) as JournalEntry[]) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((entry) => entry && typeof entry.at === "number" && typeof entry.text === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 type LostChampion = Champion & {
   quantity: number;
   lostAt: number;
@@ -6020,6 +6092,254 @@ function DashboardPage({
   );
 }
 
+// Journal d'une synchro : chaque partie comptée et ce qui en découle (objets consommés, niveau,
+// objet trouvé), puis les départs, la fatigue et le marchand.
+function journalOfSync(
+  outcome: SyncOutcome,
+  extra: { bribeText?: string; merchant?: "arrives" | "leaves"; lastChance?: boolean },
+): JournalInput[] {
+  const entries: JournalInput[] = [];
+  const dropped = new Set(outcome.drops.map((drop) => drop.matchId));
+  for (const game of outcome.games) {
+    const { match } = game;
+    const at = match.playedAt;
+    const rating = match.rating
+      ? ` · note ${ratingOutOf100(match.rating.score, match.rating.scale)}/100${match.rating.badge ? ` (${match.rating.badge})` : ""}`
+      : "";
+    entries.push({
+      at,
+      kind: match.win ? "game-win" : "game-loss",
+      champion: game.championId,
+      text: `${match.win ? "Victoire" : "Défaite"} avec ${game.championName}${game.substitute ? " (remplaçant)" : ""}`,
+      detail: `${signed(game.delta)} pts · ${match.kills}/${match.deaths}/${match.assists}${rating}${game.moula ? ` · +${formatMoula(game.moula)} moula` : ""}`,
+    });
+    for (const id of game.used ?? []) {
+      const def = itemDef(id);
+      if (!def) continue;
+      entries.push({
+        at: at + 1,
+        kind: "consumed",
+        item: id,
+        text: `${def.name} consommé`,
+        detail: isBribe(def) && extra.bribeText ? extra.bribeText.replace(/^\S+\s/, "") : usedEffect(def),
+      });
+    }
+    if (game.levelTo) {
+      entries.push({
+        at: at + 2,
+        kind: "level",
+        champion: game.championId,
+        text: `${game.championName} passe au niveau ${game.levelTo}`,
+      });
+    }
+    const def = game.drop && dropped.has(match.id) ? itemDef(game.drop) : undefined;
+    if (def) {
+      entries.push({
+        at: at + 4,
+        kind: "drop",
+        item: def.id,
+        text: `Objet trouvé : ${def.name}`,
+        detail: `${RARITY_LABELS[def.rarity]} · ${match.win ? "victoire" : "défaite"}`,
+      });
+    }
+  }
+  for (const left of outcome.fled) {
+    entries.push({
+      at: left.at + 3,
+      kind: "departed",
+      champion: left.champion.id,
+      text: `${left.champion.name} quitte l'équipe`,
+      detail: DEPARTED_LABEL[left.reason].replace(/^./, (letter) => letter.toUpperCase()),
+    });
+  }
+  const after = outcome.games.length
+    ? outcome.games[outcome.games.length - 1].match.playedAt + 5
+    : Date.now();
+  for (const name of outcome.exhausted) {
+    entries.push({ at: after, kind: "exhausted", text: `${name} est épuisé`, detail: "Injouable tant que sa fatigue n'est pas retombée à 0" });
+  }
+  for (const name of outcome.rested) {
+    entries.push({ at: after, kind: "rested", text: `${name} n'est plus épuisé` });
+  }
+  if (outcome.rewardEarned) {
+    entries.push({
+      at: after + 1,
+      kind: "streak",
+      text: `Série de ${STREAK_FOR_REWARD} victoires`,
+      detail: "Un champion aléatoire à tirer",
+    });
+  }
+  if (extra.merchant === "arrives") {
+    entries.push({ at: after + 2, kind: "merchant", text: "Le marchand est arrivé", detail: "Il repart après ta prochaine partie" });
+  } else if (extra.merchant === "leaves") {
+    entries.push({ at: after + 2, kind: "merchant", text: "Le marchand est reparti" });
+  }
+  return entries;
+}
+
+// Icône et famille de chaque sorte d'événement (filtres de la page Journal).
+const JOURNAL_KINDS: Record<JournalKind, { glyph: string; group: JournalGroup }> = {
+  "game-win": { glyph: "⚔️", group: "games" },
+  "game-loss": { glyph: "💀", group: "games" },
+  level: { glyph: "⬆️", group: "champions" },
+  capture: { glyph: "🎯", group: "champions" },
+  departed: { glyph: "👋", group: "champions" },
+  removed: { glyph: "🗑️", group: "champions" },
+  exhausted: { glyph: "😵", group: "champions" },
+  rested: { glyph: "😌", group: "champions" },
+  streak: { glyph: "🔥", group: "champions" },
+  wheel: { glyph: "🎡", group: "champions" },
+  drop: { glyph: "🎁", group: "items" },
+  activate: { glyph: "✨", group: "items" },
+  use: { glyph: "🧪", group: "items" },
+  consumed: { glyph: "♻️", group: "items" },
+  buy: { glyph: "🛒", group: "shop" },
+  sell: { glyph: "💰", group: "shop" },
+  merchant: { glyph: "🛒", group: "shop" },
+  "run-start": { glyph: "🚩", group: "runs" },
+  "run-end": { glyph: "🏁", group: "runs" },
+};
+
+type JournalGroup = "games" | "champions" | "items" | "shop" | "runs";
+const JOURNAL_GROUPS: [JournalGroup | "all", string][] = [
+  ["all", "Tout"],
+  ["games", "Parties"],
+  ["champions", "Champions"],
+  ["items", "Objets"],
+  ["shop", "Marchand"],
+  ["runs", "Runs"],
+];
+
+function JournalPage({ entries, onClear }: { entries: JournalEntry[]; onClear: () => void }) {
+  const [group, setGroup] = useState<JournalGroup | "all">("all");
+  const [shown, setShown] = useState(150);
+  const filtered = entries.filter(
+    (entry) => group === "all" || JOURNAL_KINDS[entry.kind]?.group === group,
+  );
+  const visible = filtered.slice(0, shown);
+  // Regroupés par jour, du plus récent au plus ancien.
+  const days: { key: string; label: string; entries: JournalEntry[] }[] = [];
+  for (const entry of visible) {
+    const date = new Date(entry.at);
+    const key = date.toDateString();
+    let day = days[days.length - 1];
+    if (!day || day.key !== key) {
+      const today = new Date().toDateString();
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toDateString();
+      const label =
+        key === today
+          ? "Aujourd'hui"
+          : key === yesterday
+            ? "Hier"
+            : date.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
+      day = { key, label, entries: [] };
+      days.push(day);
+    }
+    day.entries.push(entry);
+  }
+
+  return (
+    <section className="runlog-page journal-page page-enter">
+      <header className="inventory-header">
+        <div>
+          <div className="eyebrow">
+            <Icon name="book" size={16} />
+            CHRONIQUE
+          </div>
+          <h1>Journal</h1>
+          <p>
+            Tout ce qui s'est passé, du plus récent au plus ancien : parties, champions, objets,
+            marchand et runs.
+          </p>
+        </div>
+      </header>
+
+      <div className="journal-toolbar">
+        <div className="wheel-modes journal-filters" role="group" aria-label="Filtrer le journal">
+          {JOURNAL_GROUPS.map(([value, label]) => (
+            <button
+              key={value}
+              className={group === value ? "active" : ""}
+              aria-pressed={group === value}
+              onClick={() => {
+                setGroup(value);
+                setShown(150);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {!filtered.length ? (
+        <p className="runlog-empty standalone">
+          {entries.length
+            ? "Rien dans cette catégorie pour l'instant."
+            : "Le journal est vide : il se remplira avec tes prochaines parties, captures et objets."}
+        </p>
+      ) : (
+        <>
+          {/* Une carte par jour, comme les cartes de run. */}
+          {days.map((day, index) => (
+            <article key={day.key} className={`runlog-card journal-card${index === 0 ? " live" : ""}`}>
+              <header>
+                <div>
+                  <span className="runlog-tag">{day.label}</span>
+                  <h2>
+                    {day.entries.length} événement{day.entries.length > 1 ? "s" : ""}
+                  </h2>
+                </div>
+              </header>
+              <ol className="journal-list">
+                {day.entries.map((entry) => {
+                  const def = entry.item ? itemDef(entry.item) : undefined;
+                  return (
+                    <li key={entry.id} className={`journal-entry kind-${entry.kind}`}>
+                      <time dateTime={new Date(entry.at).toISOString()}>
+                        {new Date(entry.at).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                      </time>
+                      <span className="journal-art" aria-hidden="true">
+                        {def ? (
+                          <ItemIcon item={def} size={36} title="" />
+                        ) : entry.champion ? (
+                          <img src={imageUrl(entry.champion)} alt="" loading="lazy" />
+                        ) : (
+                          <b>{JOURNAL_KINDS[entry.kind]?.glyph ?? "•"}</b>
+                        )}
+                      </span>
+                      <div>
+                        <strong>{entry.text}</strong>
+                        {entry.detail && <span>{entry.detail}</span>}
+                      </div>
+                      {entry.run !== undefined && <small className="journal-run">Run {entry.run}</small>}
+                    </li>
+                  );
+                })}
+              </ol>
+            </article>
+          ))}
+          {filtered.length > shown && (
+            <button className="secondary-button journal-more" onClick={() => setShown((value) => value + 150)}>
+              Afficher plus ({filtered.length - shown} restants)
+            </button>
+          )}
+        </>
+      )}
+      {entries.length > 0 && (
+        <button
+          className="wheel-link"
+          onClick={() => {
+            if (window.confirm("Vider tout le journal ? Les événements effacés ne reviendront pas.")) onClear();
+          }}
+        >
+          Vider le journal
+        </button>
+      )}
+    </section>
+  );
+}
+
 function RunLogPage({
   log,
   inventory,
@@ -6673,12 +6993,10 @@ function lootNote(active?: { item: string; left: number }): Record<string, strin
 function ActiveItemsStrip({
   ids,
   notes = {},
-  onOpenBag,
   children,
 }: {
   ids: (string | undefined)[];
   notes?: Record<string, string>;
-  onOpenBag: () => void;
   children?: React.ReactNode; // autres annonces (marchand)
 }) {
   const actives = ids.flatMap((id) => {
@@ -6695,18 +7013,18 @@ function ActiveItemsStrip({
           <ul>
             {actives.map((item) => (
               <li key={item.id} className={`active-chip ${itemKind(item)}`}>
-                <button
-                  type="button"
-                  onClick={onOpenBag}
-                  aria-label={`${item.name} actif : ${notes[item.id] ?? activeEffect(item)}. Voir le sac`}
+                {/* Pas cliquable : seulement le détail au survol (ou au focus clavier). */}
+                <span
+                  className="active-chip-art"
+                  tabIndex={0}
+                  aria-label={`${item.name} actif : ${notes[item.id] ?? activeEffect(item)}`}
                 >
                   <ItemIcon item={item} size={38} title="" />
-                </button>
+                </span>
                 <span className="active-chip-tip" role="tooltip">
                   <small className={`item-rarity rarity-${item.rarity}`}>{RARITY_LABELS[item.rarity]}</small>
                   <strong>{item.name}</strong>
                   <span>{notes[item.id] ?? activeEffect(item)}</span>
-                  <em>Clique pour voir le sac</em>
                 </span>
               </li>
             ))}
@@ -7401,8 +7719,9 @@ function MerchantDialog({
   );
 }
 
-// Validation avant d'utiliser un objet : ce qu'il va faire, puis Valider ou Annuler. Sur un
-// champion, l'effet est détaillé (jauges avant → après).
+// Validation avant d'utiliser un objet : son nom, ce qu'il va faire, puis Activer (objet à effet
+// différé) ou Utiliser (sur un champion), à côté d'Annuler. Sur un champion, l'effet est détaillé
+// (jauges avant → après).
 function ItemConfirmDialog({
   item,
   champion,
@@ -7436,7 +7755,6 @@ function ItemConfirmDialog({
         <button className="modal-close" onClick={onClose} aria-label="Fermer">
           <Icon name="close" />
         </button>
-        <div className="eyebrow">VALIDATION</div>
         <div className="item-confirm-art">
           <ItemIcon item={item} size={88} />
           {champion && (
@@ -7448,15 +7766,11 @@ function ItemConfirmDialog({
             </>
           )}
         </div>
-        <h2 id="item-confirm-title">
-          {champion
-            ? `Utiliser ${item.name} sur ${champion.name} ?`
-            : `${isBall(item) ? "Activer" : "Utiliser"} ${item.name} ?`}
-        </h2>
+        <h2 id="item-confirm-title">{item.name}</h2>
         <p id="item-confirm-effect">
           {champion && after ? (
             <>
-              Fatigue {champion.overexposure} → <strong>{after.overexposure}</strong>/
+              Sur <strong>{champion.name}</strong> : fatigue {champion.overexposure} → <strong>{after.overexposure}</strong>/
               {maxFatigueOf(champion)} · Ennui {champion.boredom} → <strong>{after.boredom}</strong>/
               {maxBoredomOf(champion)}
               {champion.exhausted && !after.exhausted ? " · il n'est plus épuisé" : ""}
@@ -7469,13 +7783,20 @@ function ItemConfirmDialog({
           )}
         </p>
         <div className="item-confirm-actions">
-          <button className="primary-button" onClick={onConfirm} autoFocus>
-            <Icon name="check" />
-            Valider
-          </button>
-          <button className="wheel-link" onClick={onBack ?? onClose}>
-            {onBack ? "Choisir un autre champion" : "Annuler"}
-          </button>
+          <div className="item-confirm-buttons">
+            <button className="primary-button" onClick={onConfirm} autoFocus>
+              <Icon name="check" />
+              {champion ? "Utiliser" : "Activer"}
+            </button>
+            <button className="secondary-button" onClick={onClose}>
+              Annuler
+            </button>
+          </div>
+          {onBack && (
+            <button className="wheel-link" onClick={onBack}>
+              Choisir un autre champion
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -8350,7 +8671,7 @@ function LolDexPage({
 
 export default function App({ account }: { account: Account }) {
   const [page, setPage] = useState<
-    "dashboard" | "draw" | "inventory" | "wheel" | "history" | "runs" | "ranking" | "lodex"
+    "dashboard" | "draw" | "inventory" | "wheel" | "history" | "runs" | "ranking" | "lodex" | "journal"
   >(() => (loadRun().started ? "dashboard" : "draw"));
   // État de la sauvegarde dans Supabase, affiché à côté du compte Discord.
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(getSaveStatus);
@@ -8545,6 +8866,30 @@ export default function App({ account }: { account: Account }) {
   // Dernier état connu, pour les fonctions asynchrones (la synchro attend le réseau).
   const latest = useRef({ inventory, run, championCatalog, runLog });
   latest.current = { inventory, run, championCatalog, runLog };
+
+  // Journal : chaque événement est ajouté en tête, puis enregistré.
+  const [journal, setJournal] = useState<JournalEntry[]>(loadJournal);
+  const journalSeq = useRef(0);
+  useEffect(() => {
+    cloudStorage.setItem(JOURNAL_STORAGE_KEY, JSON.stringify(journal));
+  }, [journal]);
+  function logJournal(...entries: JournalInput[]) {
+    if (!entries.length) return;
+    const now = Date.now();
+    const runNumber = latest.current.run.number;
+    const made: JournalEntry[] = entries.map((entry) => {
+      journalSeq.current += 1;
+      return {
+        ...entry,
+        id: `${now.toString(36)}-${journalSeq.current.toString(36)}`,
+        at: entry.at ?? now,
+        run: entry.run ?? runNumber,
+      };
+    });
+    setJournal((current) =>
+      [...made, ...current].sort((a, b) => b.at - a.at).slice(0, JOURNAL_MAX),
+    );
+  }
   const syncController = useRef<AbortController | null>(null);
   // Change quand la synchro réécrit l'historique : l'onglet Historique se recharge alors.
   const [historyVersion, setHistoryVersion] = useState(0);
@@ -8771,6 +9116,12 @@ export default function App({ account }: { account: Account }) {
     // Le premier champion choisi sans run en cours est le starter : il lance la run.
     if (!run.started) {
       setSyncReport(null);
+      logJournal({
+        kind: "run-start",
+        champion: champion.id,
+        text: `Run ${run.number} commencée`,
+        detail: `Starter : ${champion.name}`,
+      });
       setRun((current) => ({ ...current, started: true }));
       setRunLog((current) => ({
         ...current,
@@ -8793,6 +9144,12 @@ export default function App({ account }: { account: Account }) {
     }
     setInventoryNotice("");
     addChampions([selectedChampion]);
+    logJournal({
+      kind: "capture",
+      champion: selectedChampion.id,
+      text: `${selectedChampion.name} ajouté à l'équipe`,
+      detail: "Ajout à la main",
+    });
     setShowAdd(false);
   }
 
@@ -8810,6 +9167,25 @@ export default function App({ account }: { account: Account }) {
     const boost = activeShinyBoost(log);
     const shiny = rollShiny(boost);
     addChampions([champion], new Set(shiny ? [champion.id] : []));
+    const potionDef = log.current.activeShiny && itemDef(log.current.activeShiny.item);
+    logJournal(
+      {
+        kind: "capture",
+        champion: champion.id,
+        text: `${champion.name}${shiny ? " shiny ✨" : ""} rejoint l'équipe`,
+        detail: "Récompense de série de victoires",
+      },
+      ...(potionDef
+        ? [
+            {
+              kind: "consumed" as const,
+              item: potionDef.id,
+              text: `${potionDef.name} consommée`,
+              detail: shiny ? `${champion.name} est shiny` : `${champion.name} n'est pas shiny`,
+            },
+          ]
+        : []),
+    );
     setRunLog((current) => ({
       ...current,
       // La potion shiny active est consommée par ce champion.
@@ -8834,6 +9210,29 @@ export default function App({ account }: { account: Account }) {
     if (inventory.some((item) => item.id === champion.id)) return "owned";
     if (totalChampions >= MAX_INVENTORY_SIZE) return "full";
     addChampions([champion], new Set(shiny ? [champion.id] : []));
+    const shinyPotion =
+      potion && runLog.current.activeShiny ? itemDef(runLog.current.activeShiny.item) : undefined;
+    logJournal(
+      {
+        kind: "capture",
+        champion: champion.id,
+        text: `${champion.name}${shiny ? " shiny ✨" : ""} capturé`,
+        detail: "Roue",
+      },
+      ...(shinyPotion
+        ? [
+            {
+              kind: "consumed" as const,
+              item: shinyPotion.id,
+              text: `${shinyPotion.name} consommée`,
+              detail: shiny ? `${champion.name} est shiny` : `${champion.name} n'est pas shiny`,
+            },
+          ]
+        : []),
+      ...(runLog.current.lastChance
+        ? [{ kind: "wheel" as const, text: `Run ${run.number} sauvée !`, detail: `${champion.name} rejoint l'équipe` }]
+        : []),
+    );
     // La potion shiny est consommée par ce champion (shiny ou non), seulement si elle a compté
     // dans le tirage : activée après le lancer, elle reste pour le prochain.
     if (potion && runLog.current.activeShiny) {
@@ -8860,6 +9259,11 @@ export default function App({ account }: { account: Account }) {
     const endedAt = current.lost.length
       ? Math.max(...current.lost.map((item) => item.lostAt))
       : Date.now();
+    logJournal({
+      kind: "run-end",
+      text: `Run ${currentRun.number} terminée`,
+      detail: `Dernière chance ratée · ${current.points ?? 0} pts · ${formatGames(current.games ?? 0)}`,
+    });
     setRunLog({
       current: { ...emptyCurrentRun(), ...keepBag(current) },
       history: [
@@ -8905,6 +9309,22 @@ export default function App({ account }: { account: Account }) {
     const ending = next.length === 0 && !lastChance;
     const finishedNumber = currentRun.number;
     const endedAt = lost.length ? Math.max(...lost.map((item) => item.lostAt)) : Date.now();
+    if (ending) {
+      const log = latest.current.runLog.current;
+      logJournal({
+        at: endedAt + 10,
+        kind: "run-end",
+        text: `Run ${finishedNumber} terminée`,
+        detail: `Plus aucun champion · ${Math.max(0, (log.points ?? 0) + pointsDelta)} pts · ${formatGames((log.games ?? 0) + gamesDelta)}`,
+      });
+    } else if (lastChance) {
+      logJournal({
+        at: endedAt + 10,
+        kind: "wheel",
+        text: "Dernière chance",
+        detail: "L'équipe est vide : lance la roue pour sauver la run",
+      });
+    }
 
     if (lost.length || pointsDelta !== 0 || gamesDelta !== 0) {
       setRunLog((log) => {
@@ -8958,6 +9378,12 @@ export default function App({ account }: { account: Account }) {
   function removeChampion(championId: string) {
     const removed = latest.current.inventory.find((champion) => champion.id === championId);
     if (!removed) return;
+    logJournal({
+      kind: "removed",
+      champion: removed.id,
+      text: `${removed.name} retiré de l'équipe`,
+      detail: penaltyOf(removed) ? `${signed(-penaltyOf(removed))} pts` : "Aucun point perdu",
+    });
     commitInventory(
       latest.current.inventory.filter((champion) => champion.id !== championId),
       [toLost(removed, Date.now(), "removed")],
@@ -9345,6 +9771,17 @@ export default function App({ account }: { account: Account }) {
       setSyncReport(report);
       if (outcome.fled.length) setFledAlert(outcome.fled);
       if (outcome.games.length) setRecap({ outcome, scoreAfter });
+      logJournal(...journalOfSync(outcome, {
+        bribeText: bribeLine?.text,
+        merchant: outcome.counted > 0
+          ? (currentLog.merchantGames ?? 0) + outcome.counted >= MERCHANT_EVERY
+            ? "arrives"
+            : currentLog.merchant
+              ? "leaves"
+              : undefined
+          : undefined,
+        lastChance,
+      }));
     } catch (caught) {
       if (!(caught instanceof DOMException && caught.name === "AbortError")) {
         setSyncReport({
@@ -9411,6 +9848,12 @@ export default function App({ account }: { account: Account }) {
     const offer = log.merchant?.offers[index];
     const def = offer && itemDef(offer.item);
     if (!offer || offer.sold || !def || (log.moula ?? 0) < def.price) return;
+    logJournal({
+      kind: "buy",
+      item: def.id,
+      text: `Acheté au marchand : ${def.name}`,
+      detail: `−${formatMoula(def.price)} moula`,
+    });
     setRunLog((state) => {
       const merchant = state.current.merchant;
       if (!merchant || merchant.offers[index]?.sold || (state.current.moula ?? 0) < def.price)
@@ -9435,6 +9878,12 @@ export default function App({ account }: { account: Account }) {
     const def = itemDef(item);
     const log = latest.current.runLog.current;
     if (!def || !log.merchant || (log.items?.[item] ?? 0) <= 0) return;
+    logJournal({
+      kind: "sell",
+      item: def.id,
+      text: `Vendu au marchand : ${def.name}`,
+      detail: `+${formatMoula(sellPriceOf(def))} moula`,
+    });
     setRunLog((state) => {
       const count = state.current.items?.[item] ?? 0;
       if (count <= 0) return state;
@@ -9456,6 +9905,14 @@ export default function App({ account }: { account: Account }) {
     const champion = current.find((candidate) => candidate.id === championId);
     const def = itemDef(item);
     if (count <= 0 || !champion || !def || !itemUsable(def, champion)) return;
+    const after = applyItem(def, champion);
+    logJournal({
+      kind: "use",
+      item: def.id,
+      champion: champion.id,
+      text: `${def.name} utilisé sur ${champion.name}`,
+      detail: `Fatigue ${champion.overexposure} → ${after.overexposure} · ennui ${champion.boredom} → ${after.boredom}${champion.exhausted && !after.exhausted ? " · il n'est plus épuisé" : ""}`,
+    });
     setInventory(
       current.map((candidate) => (candidate === champion ? applyItem(def, candidate) : candidate)),
     );
@@ -9658,6 +10115,12 @@ export default function App({ account }: { account: Account }) {
             ? "activeLoot"
             : "activeShiny";
     if (log.current[slot]) return;
+    logJournal({
+      kind: "activate",
+      item: def.id,
+      text: `Objet activé : ${def.name}`,
+      detail: activeEffect(def).replace(/^./, (letter) => letter.toUpperCase()),
+    });
     setRunLog((state) => ({
       ...state,
       current: {
@@ -9677,7 +10140,7 @@ export default function App({ account }: { account: Account }) {
       : saveStatus === "saving"
         ? "Sauvegarde en cours…"
         : "Données sauvegardées";
-  function openFromMenu(target: "history" | "runs" | "ranking") {
+  function openFromMenu(target: "history" | "runs" | "ranking" | "journal") {
     setPage(target);
     setAccountMenuOpen(false);
   }
@@ -9807,7 +10270,13 @@ export default function App({ account }: { account: Account }) {
           <div className="account-menu" ref={accountMenuRef}>
             <button
               className={`account-chip save-${saveStatus} ${
-                accountMenuOpen || page === "history" || page === "runs" || page === "ranking" ? "active" : ""
+                accountMenuOpen ||
+                page === "history" ||
+                page === "runs" ||
+                page === "ranking" ||
+                page === "journal"
+                  ? "active"
+                  : ""
               }`}
               onClick={() => setAccountMenuOpen((open) => !open)}
               aria-haspopup="menu"
@@ -9864,6 +10333,14 @@ export default function App({ account }: { account: Account }) {
                   <Icon name="trophy" size={17} />
                   Classement
                 </button>
+                <button
+                  role="menuitem"
+                  className={page === "journal" ? "current" : ""}
+                  onClick={() => openFromMenu("journal")}
+                >
+                  <Icon name="book" size={17} />
+                  Journal
+                </button>
                 <hr />
                 <button
                   role="menuitem"
@@ -9895,7 +10372,6 @@ export default function App({ account }: { account: Account }) {
             runLog.current.activeLoot?.item,
           ]}
           notes={lootNote(runLog.current.activeLoot)}
-          onOpenBag={() => setPage("inventory")}
         >
           {runLog.current.merchant && (
             <p className="item-active merchant-active">
@@ -10162,6 +10638,7 @@ export default function App({ account }: { account: Account }) {
           lastChance={run.started && Boolean(runLog.current.lastChance) && !inventory.length}
           onLastChanceLost={endRunAfterLastChance}
           shinyBoost={run.started ? activeShinyBoost(runLog) : 0}
+          onLog={(entry) => logJournal(entry)}
         />
       ) : page === "history" ? (
         <MatchHistory
@@ -10195,6 +10672,11 @@ export default function App({ account }: { account: Account }) {
           onReconstruct={reconstructRunCurve}
           dex={dex}
           onOpenMerchant={() => setMerchantOpen(true)}
+        />
+      ) : page === "journal" ? (
+        <JournalPage
+          entries={journal}
+          onClear={() => setJournal([])}
         />
       ) : page === "runs" ? (
         <RunLogPage
@@ -10268,16 +10750,6 @@ export default function App({ account }: { account: Account }) {
               <MoulaCoin size={30} />
               <strong>{formatMoula(runLog.current.moula ?? 0)}</strong>
               <span>Moula</span>
-              {runLog.current.merchant ? (
-                <button type="button" className="moula-merchant" onClick={() => setMerchantOpen(true)}>
-                  🛒 Marchand
-                </button>
-              ) : (
-                <em className="moula-next">
-                  Marchand dans {MERCHANT_EVERY - (runLog.current.merchantGames ?? 0)} partie
-                  {MERCHANT_EVERY - (runLog.current.merchantGames ?? 0) > 1 ? "s" : ""}
-                </em>
-              )}
             </div>
           </div>
 

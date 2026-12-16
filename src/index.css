@@ -499,6 +499,146 @@ main {
   letter-spacing: 0.02em;
 }
 
+/* ---------- Journal ---------- */
+.journal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-top: 30px;
+}
+
+.journal-filters {
+  flex-wrap: wrap;
+}
+
+.journal-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+}
+
+/* Un événement : heure, image (objet, champion ou pictogramme), texte, run. */
+.journal-entry {
+  --journal-accent: var(--line);
+  display: grid;
+  grid-template-columns: 46px 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--journal-accent);
+}
+
+.journal-entry + .journal-entry {
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.06);
+}
+
+.journal-entry time {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-art {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  overflow: hidden;
+  background: rgb(var(--paper-deep-rgb) / 0.6);
+}
+
+.journal-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+}
+
+.journal-art .item-frame {
+  width: 40px;
+  height: 40px;
+}
+
+.journal-art b {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.journal-entry > div {
+  display: grid;
+  min-width: 0;
+}
+
+.journal-entry strong {
+  font-size: 14px;
+}
+
+.journal-entry > div span {
+  color: var(--muted-strong);
+  font-size: 12px;
+}
+
+.journal-run {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.journal-entry.kind-game-win,
+.journal-entry.kind-level,
+.journal-entry.kind-capture,
+.journal-entry.kind-rested {
+  --journal-accent: #547e73;
+}
+
+.journal-entry.kind-game-loss,
+.journal-entry.kind-departed,
+.journal-entry.kind-removed,
+.journal-entry.kind-exhausted {
+  --journal-accent: var(--red);
+}
+
+.journal-entry.kind-drop,
+.journal-entry.kind-activate,
+.journal-entry.kind-use,
+.journal-entry.kind-consumed {
+  --journal-accent: #9b5cf0;
+}
+
+.journal-entry.kind-buy,
+.journal-entry.kind-sell,
+.journal-entry.kind-merchant,
+.journal-entry.kind-streak {
+  --journal-accent: #c89b3c;
+}
+
+.journal-entry.kind-run-start,
+.journal-entry.kind-run-end,
+.journal-entry.kind-wheel {
+  --journal-accent: var(--ink);
+}
+
+.journal-more {
+  margin: 22px auto 0;
+}
+
+@media (max-width: 600px) {
+  .journal-entry {
+    grid-template-columns: 40px minmax(0, 1fr);
+  }
+
+  .journal-entry time,
+  .journal-run {
+    grid-column: 2;
+  }
+
+  .journal-entry time {
+    grid-row: 2;
+  }
+}
+
 /* Objets activés : bandeau sur toutes les pages, collé sous l'en-tête (qui reste en haut de
    l'écran). Les objets sont sur une seule ligne (images, détail au survol), le marchand à côté. */
 .active-strip {
@@ -569,12 +709,12 @@ main {
   --item-accent: #c9a227;
 }
 
-.active-chip button {
+.active-chip-art {
   display: block;
   padding: 2px;
   border: 2px solid var(--item-accent);
   background: color-mix(in srgb, var(--item-accent) 14%, var(--surface));
-  cursor: pointer;
+  cursor: help;
   animation: item-active-float 2.4s ease-in-out infinite;
 }
 
@@ -583,8 +723,8 @@ main {
   height: 38px;
 }
 
-.active-chip button:hover,
-.active-chip button:focus-visible {
+.active-chip-art:hover,
+.active-chip-art:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--item-accent) 35%, transparent);
 }
@@ -636,14 +776,7 @@ main {
   color: #cbb894;
 }
 
-.active-chip-tip em {
-  margin-top: 3px;
-  color: #8f7d62;
-  font-size: 10px;
-  font-style: normal;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
+
 
 .item-active-text {
   flex: 1;
@@ -885,8 +1018,20 @@ main {
 .item-confirm-actions {
   display: grid;
   justify-items: center;
-  gap: 8px;
+  gap: 10px;
   margin-top: 16px;
+}
+
+/* Activer / Utiliser et Annuler, côte à côte. */
+.item-confirm-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.item-confirm-buttons > button {
+  min-width: 140px;
 }
 
 /* Une case par objet, comme un emplacement de la boutique de League of Legends : l'illustration
@@ -1221,7 +1366,7 @@ main {
 
 @media (prefers-reduced-motion: reduce) {
   .item-active-icon,
-  .active-chip button {
+  .active-chip-art {
     animation: none;
   }
 }
@@ -2025,23 +2170,6 @@ main {
 
 :root[data-theme="dark"] .inventory-stats .moula-box strong {
   color: #f0c44a;
-}
-
-.inventory-stats .moula-box em,
-.moula-merchant {
-  margin-left: 6px;
-  font-size: 11px;
-  font-style: normal;
-  color: var(--muted);
-}
-
-.moula-merchant {
-  padding: 4px 10px;
-  border: 1px solid #c89b3c;
-  background: #c89b3c;
-  color: #2a1d05;
-  font-weight: 800;
-  cursor: pointer;
 }
 
 /* Annonce du marchand dans le bandeau des objets actifs. */
