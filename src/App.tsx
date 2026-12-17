@@ -252,9 +252,13 @@ function MoulaCoin({ size = 28 }: { size?: number }) {
 // Il apparaît toutes les MERCHANT_EVERY parties comptées et propose MERCHANT_OFFERS objets
 // différents, tirés selon leur poids (un objet qui ne tombe plus n'est pas vendu). Chaque offre
 // s'achète une fois, en moula. Il repart à la partie comptée suivante.
+const MERCHANT_NAME = "Léon le Marchand";
 const MERCHANT_EVERY = 5;
 const MERCHANT_OFFERS = 5;
-type Merchant = { at: number; offers: { item: string; sold?: boolean }[] };
+// Prix (en moula) pour que le marchand renouvelle toutes ses offres.
+const MERCHANT_REROLL_PRICE = 30;
+// rolls : nombre de fois où le joueur a payé pour renouveler les offres pendant ce passage.
+type Merchant = { at: number; offers: { item: string; sold?: boolean }[]; rolls?: number };
 
 // Le marchand rachète les objets du sac à moindre coût : la moitié de leur prix, au moins 1 moula.
 const MERCHANT_BUYBACK = 0.5;
@@ -5463,7 +5467,7 @@ function RunScoreChart({
                   </span>
                 )}
                 {reachedAt.has(tip) && <span>Palier de {reachedAt.get(tip)} atteint</span>}
-                {merchantAt.has(tip) && <span className="merchant">🛒 Le marchand est passé</span>}
+                {merchantAt.has(tip) && <span className="merchant">🛒 {MERCHANT_NAME} est passé</span>}
                 {hovered.reconstructed && <em>Score reconstitué, approximatif</em>}
                 {hoveredEvents.map((event) => (
                   <span
@@ -5879,7 +5883,7 @@ function DashboardPage({
           <button
             className="dashboard-dex dashboard-merchant here"
             onClick={onOpenMerchant}
-            title="Ouvrir la boutique du marchand"
+            title={`Ouvrir la boutique de ${MERCHANT_NAME}`}
           >
             <span>Marchand</span>
             <strong>Il est là !</strong>
@@ -5892,7 +5896,7 @@ function DashboardPage({
         ) : (
           <div
             className="dashboard-dex dashboard-merchant"
-            title={`Le marchand passe toutes les ${MERCHANT_EVERY} parties comptées`}
+            title={`${MERCHANT_NAME} passe toutes les ${MERCHANT_EVERY} parties comptées`}
           >
             <span>Marchand</span>
             <strong>
@@ -6170,9 +6174,9 @@ function journalOfSync(
     });
   }
   if (extra.merchant === "arrives") {
-    entries.push({ at: after + 2, kind: "merchant", text: "Le marchand est arrivé", detail: "Il repart après ta prochaine partie" });
+    entries.push({ at: after + 2, kind: "merchant", text: `${MERCHANT_NAME} est arrivé`, detail: "Il repart après ta prochaine partie" });
   } else if (extra.merchant === "leaves") {
-    entries.push({ at: after + 2, kind: "merchant", text: "Le marchand est reparti" });
+    entries.push({ at: after + 2, kind: "merchant", text: `${MERCHANT_NAME} est reparti` });
   }
   return entries;
 }
@@ -7532,6 +7536,11 @@ const MERCHANT_THANKS = [
   "Hé hé… tu ne le regretteras pas. Probablement.",
   "Un plaisir de faire affaire avec toi !",
 ];
+const MERCHANT_REROLLS = [
+  "Rien ne te plaît ? Attends, j'ai d'autres trésors au fond de la charrette…",
+  "Nouvel arrivage ! Tout frais, ou presque.",
+  "Léon a toujours un dernier tour dans son sac !",
+];
 
 // Boutique du marchand : son portrait et sa réplique, la bourse du joueur, puis ses offres sur
 // une étagère (image à la rareté, prix en moula, tampon « Vendu »).
@@ -7542,6 +7551,7 @@ function MerchantDialog({
   order,
   onBuy,
   onSell,
+  onReroll,
   onClose,
 }: {
   merchant: Merchant;
@@ -7550,6 +7560,7 @@ function MerchantDialog({
   order?: string[]; // ordre rangé du sac
   onBuy: (index: number) => void;
   onSell: (item: string) => void;
+  onReroll: () => void;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<"buy" | "sell">("buy");
@@ -7580,6 +7591,11 @@ function MerchantDialog({
     );
   }
 
+  function reroll() {
+    onReroll();
+    setLine(MERCHANT_REROLLS[Math.floor(Math.random() * MERCHANT_REROLLS.length)]);
+  }
+
   function buy(index: number) {
     onBuy(index);
     setLine(
@@ -7604,11 +7620,11 @@ function MerchantDialog({
 
         <header className="merchant-head">
           <div className="merchant-portrait">
-            <img src={`${import.meta.env.BASE_URL}merchant.png`} alt="Le marchand ambulant" />
+            <img src={`${import.meta.env.BASE_URL}merchant.png`} alt={MERCHANT_NAME} />
           </div>
           <div className="merchant-intro">
-            <div className="eyebrow">MARCHAND AMBULANT</div>
-            <h2 id="merchant-title">L'échoppe de passage</h2>
+            <div className="eyebrow">L'ÉCHOPPE DE PASSAGE</div>
+            <h2 id="merchant-title">{MERCHANT_NAME}</h2>
             <p className="merchant-bubble" aria-live="polite">
               {line}
             </p>
@@ -7670,6 +7686,24 @@ function MerchantDialog({
             <p className="merchant-empty">Ton sac est vide : rien à revendre pour l'instant.</p>
           )
         ) : (
+        <>
+        <div className="merchant-reroll">
+          <span>Ses offres ne te plaisent pas ? Léon peut renouveler tout son étalage.</span>
+          <button
+            type="button"
+            className="merchant-buy merchant-reroll-button"
+            onClick={reroll}
+            disabled={moula < MERCHANT_REROLL_PRICE}
+            title={
+              moula < MERCHANT_REROLL_PRICE
+                ? `Il te manque ${MERCHANT_REROLL_PRICE - moula} moula`
+                : "Remplace toutes les offres (même celles déjà achetées)"
+            }
+          >
+            🎲 Renouveler <MoulaCoin size={18} />
+            {formatMoula(MERCHANT_REROLL_PRICE)}
+          </button>
+        </div>
         <ul className="merchant-offers">
           {merchant.offers.map((offer, index) => {
             const def = itemDef(offer.item);
@@ -7677,7 +7711,7 @@ function MerchantDialog({
             const short = moula < def.price;
             return (
               <li
-                key={`${offer.item}-${index}`}
+                key={`${merchant.rolls ?? 0}-${offer.item}-${index}`}
                 className={`merchant-offer rarity-${def.rarity}${offer.sold ? " sold" : ""}${
                   !offer.sold && short ? " short" : ""
                 }`}
@@ -7712,6 +7746,7 @@ function MerchantDialog({
             );
           })}
         </ul>
+        </>
         )}
         <div className="merchant-shelf" aria-hidden="true" />
       </div>
@@ -9750,10 +9785,10 @@ export default function App({ account }: { account: Account }) {
         if (arrives) {
           report.lines.unshift({
             kind: "level",
-            text: "🛒 Le marchand est là ! Dépense ta moula avant ta prochaine partie : il repartira ensuite.",
+            text: `🛒 ${MERCHANT_NAME} est là ! Dépense ta moula avant ta prochaine partie : il repartira ensuite.`,
           });
         } else if (currentLog.merchant) {
-          report.lines.unshift({ kind: "info", text: "🛒 Le marchand est reparti." });
+          report.lines.unshift({ kind: "info", text: `🛒 ${MERCHANT_NAME} est reparti.` });
         }
       }
       if (outcome.moula > 0) {
@@ -9851,7 +9886,7 @@ export default function App({ account }: { account: Account }) {
     logJournal({
       kind: "buy",
       item: def.id,
-      text: `Acheté au marchand : ${def.name}`,
+      text: `Acheté à Léon : ${def.name}`,
       detail: `−${formatMoula(def.price)} moula`,
     });
     setRunLog((state) => {
@@ -9873,6 +9908,29 @@ export default function App({ account }: { account: Account }) {
     });
   }
 
+  // Paie MERCHANT_REROLL_PRICE moula pour que le marchand renouvelle toutes ses offres.
+  function rerollMerchant() {
+    const log = latest.current.runLog.current;
+    if (!log.merchant || (log.moula ?? 0) < MERCHANT_REROLL_PRICE) return;
+    logJournal({
+      kind: "merchant",
+      text: "Léon a renouvelé son étalage",
+      detail: `−${formatMoula(MERCHANT_REROLL_PRICE)} moula`,
+    });
+    setRunLog((state) => {
+      const merchant = state.current.merchant;
+      if (!merchant || (state.current.moula ?? 0) < MERCHANT_REROLL_PRICE) return state;
+      return {
+        ...state,
+        current: {
+          ...state.current,
+          moula: (state.current.moula ?? 0) - MERCHANT_REROLL_PRICE,
+          merchant: { ...merchant, offers: drawMerchantOffers(), rolls: (merchant.rolls ?? 0) + 1 },
+        },
+      };
+    });
+  }
+
   // Revend un exemplaire d'un objet du sac au marchand (moitié de son prix).
   function sellToMerchant(item: string) {
     const def = itemDef(item);
@@ -9881,7 +9939,7 @@ export default function App({ account }: { account: Account }) {
     logJournal({
       kind: "sell",
       item: def.id,
-      text: `Vendu au marchand : ${def.name}`,
+      text: `Vendu à Léon : ${def.name}`,
       detail: `+${formatMoula(sellPriceOf(def))} moula`,
     });
     setRunLog((state) => {
@@ -10380,12 +10438,12 @@ export default function App({ account }: { account: Account }) {
               </span>
               <span className="item-active-text">
                 <small>Marchand</small>
-                <strong>Le marchand est là</strong> ·{" "}
+                <strong>{MERCHANT_NAME} est là</strong> ·{" "}
                 {runLog.current.merchant.offers.filter((offer) => !offer.sold).length} objet(s) à
                 vendre, jusqu'à ta prochaine partie
               </span>
               <button type="button" className="item-active-link" onClick={() => setMerchantOpen(true)}>
-                Voir le marchand
+                Voir Léon
               </button>
             </p>
           )}
@@ -10400,6 +10458,7 @@ export default function App({ account }: { account: Account }) {
           order={runLog.current.itemOrder}
           onBuy={buyFromMerchant}
           onSell={sellToMerchant}
+          onReroll={rerollMerchant}
           onClose={() => setMerchantOpen(false)}
         />
       )}

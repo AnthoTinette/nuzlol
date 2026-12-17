@@ -2393,6 +2393,42 @@ main {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 4px 10px rgb(0 0 0 / 0.35);
 }
 
+/* Renouvellement des offres : bandeau au-dessus de l'étagère. */
+.merchant-reroll {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+  color: #b9a382;
+  font-size: 13px;
+}
+
+.merchant-buy.merchant-reroll-button {
+  width: auto;
+  margin-top: 0;
+  flex-shrink: 0;
+  white-space: nowrap;
+  background: linear-gradient(180deg, #4a3826, #352719);
+  border-color: #c89b3c;
+  color: #f6c94e;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08), 0 4px 10px rgb(0 0 0 / 0.35);
+}
+
+.merchant-buy.merchant-reroll-button:disabled {
+  border-color: rgb(255 220 150 / 0.15);
+  background: rgb(255 255 255 / 0.06);
+  color: #8f7d62;
+  box-shadow: none;
+}
+
+@media (max-width: 560px) {
+  .merchant-reroll {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 /* Offres posées sur l'étagère. */
 .merchant-offers {
   display: grid;
