@@ -2717,6 +2717,39 @@ main {
   background: var(--red);
 }
 
+/* Renommer : même bouton que la suppression, juste à côté. */
+.rename-champion {
+  left: 58px;
+}
+
+.rename-champion:hover {
+  background: rgba(18, 22, 21, 0.92);
+}
+
+.inventory-item .card-copy h3 {
+  overflow-wrap: anywhere;
+}
+
+.nickname-input {
+  display: block;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: rgba(18, 22, 21, 0.72);
+  color: white;
+  font-family: "Manrope", sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.nickname-input:focus-visible {
+  outline: 2px solid var(--paper);
+  outline-offset: 2px;
+}
+
 .delete-champion:focus-visible {
   outline: 2px solid var(--paper);
   outline-offset: 2px;

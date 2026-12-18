@@ -76,7 +76,13 @@ type InventoryChampion = Champion & {
   addedAt: number; // arrivée dans l'équipe (timestamp)
   syncedAt: number; // fin de la dernière partie prise en compte (timestamp)
   shiny?: boolean; // version shiny, tirée à la capture (SHINY_PERCENT)
+  nickname?: string; // surnom donné par le joueur dans l'inventaire
 };
+
+const MAX_NICKNAME_LENGTH = 20;
+// Nom affiché d'un champion de l'équipe : son surnom s'il en a un, sinon son vrai nom.
+const displayName = (champion: { name: string; nickname?: string }) =>
+  champion.nickname || champion.name;
 
 // Shiny : comme dans Pokémon, un champion capturé a SHINY_PERCENT % de chance d'être une version
 // rare aux couleurs différentes. Tiré au moment de la capture (roue, série de victoires) ; le
@@ -385,6 +391,7 @@ function Icon({
     | "check"
     | "close"
     | "trash"
+    | "pencil"
     | "wheel"
     | "history"
     | "flag"
@@ -398,6 +405,11 @@ function Icon({
   size?: number;
 }) {
   const paths = {
+    pencil: (
+      <>
+        <path d="M4 20l1-4.5L16.5 4l3.5 3.5L8.5 19 4 20zM14 6.5l3.5 3.5" />
+      </>
+    ),
     dice: (
       <>
         <rect x="3" y="3" width="18" height="18" rx="4" />
@@ -513,6 +525,45 @@ type CardProgress = {
   playable?: boolean; // faux : épuisé, il ne peut pas être joué
 };
 
+// Champ de saisie du surnom, à la place du nom sur la carte. Entrée ou clic ailleurs : enregistre ;
+// Échap : annule ; vide : le champion reprend son vrai nom.
+function NicknameInput({
+  champion,
+  onSubmit,
+  onCancel,
+}: {
+  champion: { name: string; nickname?: string };
+  onSubmit: (nickname: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(displayName(champion));
+  const done = useRef(false); // la fermeture du champ peut déclencher un blur : une seule réponse
+  function finish(save: boolean) {
+    if (done.current) return;
+    done.current = true;
+    if (save) onSubmit(value);
+    else onCancel();
+  }
+  return (
+    <input
+      className="nickname-input"
+      value={value}
+      maxLength={MAX_NICKNAME_LENGTH}
+      placeholder={champion.name}
+      aria-label={`Surnom de ${champion.name}`}
+      autoFocus
+      onFocus={(event) => event.currentTarget.select()}
+      onChange={(event) => setValue(event.target.value)}
+      onBlur={() => finish(true)}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Enter") finish(true);
+        else if (event.key === "Escape") finish(false);
+      }}
+    />
+  );
+}
+
 function ChampionCard({
   champion,
   index,
@@ -524,8 +575,10 @@ function ChampionCard({
   progress,
   starter = false,
   shiny = false,
+  nameField,
 }: {
-  champion: Champion;
+  champion: Champion & { nickname?: string };
+  nameField?: React.ReactNode; // remplace le nom pendant qu'on renomme le champion
   index: number;
   compact?: boolean;
   starter?: boolean; // premier champion de la run en cours
@@ -565,7 +618,7 @@ function ChampionCard({
         selectable && !locked ? `Choisir ${champion.name}` : undefined
       }
     >
-      <img src={portrait} alt={`Portrait de ${champion.name}${shiny ? " (shiny)" : ""}`} />
+      <img src={portrait} alt={`Portrait de ${displayName(champion)}${shiny ? " (shiny)" : ""}`} />
       <div className="card-shade" />
       {shiny && (
         <>
@@ -594,8 +647,8 @@ function ChampionCard({
         </div>
       )}
       <div className="card-copy">
-        <h3>{champion.name}</h3>
-        <span>{champion.title}</span>
+        {nameField ?? <h3>{displayName(champion)}</h3>}
+        <span>{champion.nickname ? `${champion.name}, ${champion.title}` : champion.title}</span>
         {progress && (
           <div className="card-progress">
             <b
@@ -2614,7 +2667,7 @@ function ChampionWheel({
                   <li key={champion.id}>
                     <img src={imageUrl(champion.id)} alt="" />
                     <span>
-                      <strong>{champion.name}</strong>
+                      <strong>{displayName(champion)}</strong>
                       <em>
                         Niv. {levelOf(champion)}
                         {penaltyOf(champion) > 0 &&
@@ -2623,8 +2676,8 @@ function ChampionWheel({
                     </span>
                     <button
                       onClick={() => onRemoveFromTeam(champion.id)}
-                      aria-label={`Supprimer ${champion.name} de l'équipe`}
-                      title={`Supprimer ${champion.name}`}
+                      aria-label={`Supprimer ${displayName(champion)} de l'équipe`}
+                      title={`Supprimer ${displayName(champion)}`}
                     >
                       <Icon name="trash" size={15} />
                     </button>
@@ -4278,6 +4331,7 @@ type LostChampion = Champion & {
   penalty?: number; // points perdus avec ce champion
   addedAt?: number; // arrivée dans l'équipe ; absent des pertes plus anciennes (timeline du dashboard)
   shiny?: boolean;
+  nickname?: string;
 };
 
 function toLost(
@@ -4299,6 +4353,7 @@ function toLost(
     penalty: penaltyOf(champion),
     addedAt: champion.addedAt,
     ...(champion.shiny ? { shiny: true } : {}),
+    ...(champion.nickname ? { nickname: champion.nickname } : {}),
   };
 }
 type CurrentRun = {
@@ -4520,7 +4575,7 @@ function LostList({ lost, finished }: { lost: LostChampion[]; finished: boolean 
           <img src={imageUrl(champion.id)} alt="" loading="lazy" />
           <div>
             <strong>
-              {champion.name}
+              {displayName(champion)}
               {champion.quantity > 1 && <small> ×{champion.quantity}</small>}
             </strong>
             <span>
@@ -5944,7 +5999,7 @@ function DashboardPage({
                   <img src={imageUrl(champion.id)} alt="" loading="lazy" />
                   <div>
                     <strong>
-                      {champion.name}
+                      {displayName(champion)}
                       {champion.quantity > 1 && <small> ×{champion.quantity}</small>}
                     </strong>
                     <span>
@@ -6156,7 +6211,7 @@ function journalOfSync(
       at: left.at + 3,
       kind: "departed",
       champion: left.champion.id,
-      text: `${left.champion.name} quitte l'équipe`,
+      text: `${displayName(left.champion)} quitte l'équipe`,
       detail: DEPARTED_LABEL[left.reason].replace(/^./, (letter) => letter.toUpperCase()),
     });
   }
@@ -6649,7 +6704,7 @@ function applyMatches(
       (champion) => normalize(champion.id) === playedKey && !playable.has(champion.id),
     );
     if (forbidden) {
-      blocked.push({ id: match.id, name: forbidden.name, at: match.playedAt });
+      blocked.push({ id: match.id, name: displayName(forbidden), at: match.playedAt });
       for (const champion of eligible) champion.syncedAt = match.playedAt;
       const penalty = penaltyOf(forbidden);
       points.lost += penalty;
@@ -6752,13 +6807,13 @@ function applyMatches(
     games.push({
       match,
       championId: played[0]?.id ?? match.championName,
-      championName: played[0]?.name ?? match.championName,
+      championName: played[0] ? displayName(played[0]) : match.championName,
       substitute: isSubstitute,
       delta: pointsTotal(points) - pointsBefore,
       levelTo: match.win && played[0] ? levelOf(played[0]) : undefined,
       departed: fled
         .filter((item) => item.at === match.playedAt)
-        .map((item) => ({ name: item.champion.name, reason: item.reason })),
+        .map((item) => ({ name: displayName(item.champion), reason: item.reason })),
       drop: drops.find((found) => found.matchId === match.id)?.item,
       moula: earned,
       ...(boosted && loot?.item ? { used: [loot.item] } : {}),
@@ -6768,7 +6823,7 @@ function applyMatches(
 
   const levelUps = team.flatMap((champion) =>
     levelOf(champion) > (levelBefore.get(champion.id) ?? 1)
-      ? [{ name: champion.name, to: levelOf(champion) }]
+      ? [{ name: displayName(champion), to: levelOf(champion) }]
       : [],
   );
 
@@ -6782,8 +6837,8 @@ function applyMatches(
     winStreak,
     streakReward,
     rewardEarned,
-    exhausted: team.filter((champion) => exhaustedNow.has(champion.id)).map((c) => c.name),
-    rested: team.filter((champion) => restedNow.has(champion.id)).map((c) => c.name),
+    exhausted: team.filter((champion) => exhaustedNow.has(champion.id)).map(displayName),
+    rested: team.filter((champion) => restedNow.has(champion.id)).map(displayName),
     blocked,
     steps,
     drops,
@@ -6812,12 +6867,12 @@ function buildSyncReport(
       kind: "fled",
       text:
         reason === "defeat"
-          ? `${champion.name} a perdu la game et quitte l'équipe.`
+          ? `${displayName(champion)} a perdu la game et quitte l'équipe.`
           : reason === "overexposed"
-            ? `${champion.name} a dépassé ${maxFatigueOf(champion)} de fatigue : supprimé.`
+            ? `${displayName(champion)} a dépassé ${maxFatigueOf(champion)} de fatigue : supprimé.`
             : reason === "exhausted"
-              ? `${champion.name} a été joué alors qu'il était épuisé : mort d'épuisement.`
-              : `Votre champion ${champion.name} s'est enfui car il s'est senti délaissé.`,
+              ? `${displayName(champion)} a été joué alors qu'il était épuisé : mort d'épuisement.`
+              : `Votre champion ${displayName(champion)} s'est enfui car il s'est senti délaissé.`,
     }),
   );
   outcome.levelUps.forEach(({ name, to }) =>
@@ -6860,7 +6915,7 @@ function buildSyncReport(
     .forEach((champion) =>
       lines.push({
         kind: "info",
-        text: `${champion.name} s'ennuie (${champion.boredom}/${maxBoredomOf(champion)}) : joue-le avant qu'il ne s'enfuie.`,
+        text: `${displayName(champion)} s'ennuie (${champion.boredom}/${maxBoredomOf(champion)}) : joue-le avant qu'il ne s'enfuie.`,
       }),
     );
   outcome.exhausted.forEach((name) =>
@@ -6881,7 +6936,7 @@ function buildSyncReport(
     .forEach((champion) =>
       lines.push({
         kind: "info",
-        text: `${champion.name} est fatigué (${champion.overexposure}/${maxFatigueOf(champion)}) : encore une partie d'affilée avec lui et il sera épuisé.`,
+        text: `${displayName(champion)} est fatigué (${champion.overexposure}/${maxFatigueOf(champion)}) : encore une partie d'affilée avec lui et il sera épuisé.`,
       }),
     );
   // Toute l'équipe épuisée : rappel de qui peut encore être joué.
@@ -6891,7 +6946,7 @@ function buildSyncReport(
       kind: "info",
       text: `Toute l'équipe est épuisée : seul${allowed.size > 1 ? "s" : ""} ${outcome.inventory
         .filter((champion) => allowed.has(champion.id))
-        .map((champion) => champion.name)
+        .map((champion) => displayName(champion))
         .join(", ")} peu${allowed.size > 1 ? "vent" : "t"} être joué${allowed.size > 1 ? "s" : ""}.`,
     });
   }
@@ -7505,7 +7560,7 @@ function ItemBagPanel({
               onUse(item.id, champion.id);
               const after = applyItem(item, champion);
               setNotice(
-                `${item.icon} ${item.name} utilisé sur ${champion.name} : fatigue ${after.overexposure}/${maxFatigueOf(champion)}, ennui ${after.boredom}/${maxBoredomOf(champion)}${champion.exhausted && !after.exhausted ? ", il n'est plus épuisé" : ""}.`,
+                `${item.icon} ${item.name} utilisé sur ${displayName(champion)} : fatigue ${after.overexposure}/${maxFatigueOf(champion)}, ennui ${after.boredom}/${maxBoredomOf(champion)}${champion.exhausted && !after.exhausted ? ", il n'est plus épuisé" : ""}.`,
               );
             } else {
               onActivate(item.id);
@@ -7809,7 +7864,7 @@ function ItemConfirmDialog({
         <p id="item-confirm-effect">
           {champion && after ? (
             <>
-              Sur <strong>{champion.name}</strong> : fatigue {champion.overexposure} → <strong>{after.overexposure}</strong>/
+              Sur <strong>{displayName(champion)}</strong> : fatigue {champion.overexposure} → <strong>{after.overexposure}</strong>/
               {maxFatigueOf(champion)} · Ennui {champion.boredom} → <strong>{after.boredom}</strong>/
               {maxBoredomOf(champion)}
               {champion.exhausted && !after.exhausted ? " · il n'est plus épuisé" : ""}
@@ -7884,11 +7939,11 @@ function ItemUseDialog({
                 <button
                   onClick={() => onPick(champion)}
                   disabled={!usable}
-                  title={usable ? `Utiliser sur ${champion.name}` : "N'en a pas besoin"}
+                  title={usable ? `Utiliser sur ${displayName(champion)}` : "N'en a pas besoin"}
                 >
                   <img src={imageUrl(champion.id)} alt="" />
                   <span>
-                    <strong>{champion.name}</strong>
+                    <strong>{displayName(champion)}</strong>
                     <small>
                       {champion.exhausted ? "Épuisé · " : ""}Fatigue {champion.overexposure}/
                       {maxFatigueOf(champion)} · Ennui {champion.boredom}/{maxBoredomOf(champion)}
@@ -8046,7 +8101,7 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
             <li key={champion.id}>
               <img src={imageUrl(champion.id)} alt="" />
               <div>
-                <strong>{champion.name}</strong>
+                <strong>{displayName(champion)}</strong>
                 <p>
                   {reason === "defeat"
                     ? "Défaite sur la game : votre champion est perdu."
@@ -8230,7 +8285,7 @@ function SyncRecapDialog({
                       </li>
                     )}
                     {game.departed.map((left) => (
-                      <li key={left.name} className="left">
+                      <li key={`${left.name}-${left.reason}`} className="left">
                         {left.name} : {DEPARTED_LABEL[left.reason]}
                       </li>
                     ))}
@@ -8733,6 +8788,9 @@ export default function App({ account }: { account: Account }) {
       return [];
     }
   });
+
+  // Champion dont on modifie le surnom dans l'inventaire.
+  const [renamingId, setRenamingId] = useState<string | null>(null);
 
   const [run, setRun] = useState<RunState>(loadRun);
   const [runLog, setRunLog] = useState<RunLog>(loadRunLog);
@@ -9417,13 +9475,26 @@ export default function App({ account }: { account: Account }) {
     }
   }
 
+  // Surnom d'un champion de l'équipe ; vide ou identique au vrai nom : il reprend son nom.
+  function renameChampion(championId: string, value: string) {
+    const nickname = value.trim().replace(/\s+/g, " ").slice(0, MAX_NICKNAME_LENGTH);
+    setRenamingId(null);
+    setInventory((current) =>
+      current.map((champion) =>
+        champion.id === championId
+          ? { ...champion, nickname: nickname && nickname !== champion.name ? nickname : undefined }
+          : champion,
+      ),
+    );
+  }
+
   function removeChampion(championId: string) {
     const removed = latest.current.inventory.find((champion) => champion.id === championId);
     if (!removed) return;
     logJournal({
       kind: "removed",
       champion: removed.id,
-      text: `${removed.name} retiré de l'équipe`,
+      text: `${displayName(removed)} retiré de l'équipe`,
       detail: penaltyOf(removed) ? `${signed(-penaltyOf(removed))} pts` : "Aucun point perdu",
     });
     commitInventory(
@@ -9435,7 +9506,7 @@ export default function App({ account }: { account: Account }) {
         {
           at: Date.now(),
           delta: -penaltyOf(removed),
-          label: `${removed.name} retiré de l'équipe`,
+          label: `${displayName(removed)} retiré de l'équipe`,
         },
       ],
     );
@@ -9975,7 +10046,7 @@ export default function App({ account }: { account: Account }) {
       kind: "use",
       item: def.id,
       champion: champion.id,
-      text: `${def.name} utilisé sur ${champion.name}`,
+      text: `${def.name} utilisé sur ${displayName(champion)}`,
       detail: `Fatigue ${champion.overexposure} → ${after.overexposure} · ennui ${champion.boredom} → ${after.boredom}${champion.exhausted && !after.exhausted ? " · il n'est plus épuisé" : ""}`,
     });
     setInventory(
@@ -10065,7 +10136,9 @@ export default function App({ account }: { account: Account }) {
   }
 
   function onInventoryPointerDown(event: React.PointerEvent<HTMLDivElement>, id: string) {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input")) return;
+    // Le glisser bloque la perte de focus habituelle : on valide ici un surnom en cours de saisie.
+    if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
     const grid = inventoryGrid.current;
     if (!grid || inventoryDrag.current) return;
     const touch = event.pointerType === "touch";
@@ -10794,7 +10867,7 @@ export default function App({ account }: { account: Account }) {
               <span>Places occupées</span>
             </div>
             <div>
-              <strong>{favorite ? favorite.name : "–"}</strong>
+              <strong>{favorite ? displayName(favorite) : "–"}</strong>
               <span>
                 Le plus joué
                 {favorite ? ` · ${favorite.games} partie${favorite.games > 1 ? "s" : ""}` : ""}
@@ -10875,6 +10948,15 @@ export default function App({ account }: { account: Account }) {
                     compact
                     starter={run.started && runLog.current.starter?.id === champion.id}
                     shiny={champion.shiny}
+                    nameField={
+                      renamingId === champion.id ? (
+                        <NicknameInput
+                          champion={champion}
+                          onSubmit={(nickname) => renameChampion(champion.id, nickname)}
+                          onCancel={() => setRenamingId(null)}
+                        />
+                      ) : undefined
+                    }
                     progress={{
                       level: levelOf(champion),
                       games: champion.games,
@@ -10891,10 +10973,18 @@ export default function App({ account }: { account: Account }) {
                   <button
                     className="delete-champion"
                     onClick={() => removeChampion(champion.id)}
-                    aria-label={`Supprimer ${champion.name} de l'inventaire`}
-                    title={`Supprimer ${champion.name}`}
+                    aria-label={`Supprimer ${displayName(champion)} de l'inventaire`}
+                    title={`Supprimer ${displayName(champion)}`}
                   >
                     <Icon name="trash" size={17} />
+                  </button>
+                  <button
+                    className="delete-champion rename-champion"
+                    onClick={() => setRenamingId(champion.id)}
+                    aria-label={`Renommer ${displayName(champion)}`}
+                    title={`Renommer ${displayName(champion)}`}
+                  >
+                    <Icon name="pencil" size={17} />
                   </button>
                 </div>
               ))}
