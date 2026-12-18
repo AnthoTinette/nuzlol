@@ -29,6 +29,7 @@ import {
 } from "./items";
 import {
   ASSIST_PERCENT,
+  BOREDOM_GAIN,
   DEFEAT_ASSIST_PERCENT,
   DEFEAT_KILL_PERCENT,
   ITEM_DROP_PERCENT,
@@ -41,10 +42,14 @@ import {
   MVP_WHEEL_SPINS,
   OVEREXPOSURE_DECAY,
   OVEREXPOSURE_GAIN,
+  SHINY_LIMIT_BONUS,
   SHINY_PERCENT,
+  START_BOREDOM,
+  START_FATIGUE,
   STREAK_FOR_REWARD,
   WHEEL_SPINS,
   WIN_POINTS,
+  boredomAtRisk,
   championValue,
   levelUpPoints,
   lossPenalty,
@@ -64,7 +69,7 @@ type InventoryChampion = Champion & {
   quantity: number;
   wins: number; // victoires depuis son arrivée dans l'équipe
   games: number; // parties jouées avec lui depuis son arrivée
-  boredom: number; // ennui de 0 à MAX_BOREDOM : +1 par game sans le jouer
+  boredom: number; // ennui de 0 à MAX_BOREDOM : +BOREDOM_GAIN par game sans le jouer
   streak: number; // parties jouées d'affilée avec lui, 0 dès qu'un autre est joué
   overexposure: number; // fatigue, épuisé à partir de MAX_OVEREXPOSURE
   exhausted?: boolean; // épuisé : injouable tant que la fatigue n'est pas retombée à 0
@@ -295,8 +300,7 @@ const startLevelOf = (champion: { shiny?: boolean }) => (champion.shiny ? SHINY_
 const levelOf = (champion: { wins: number; shiny?: boolean }) =>
   startLevelOf(champion) + champion.wins;
 
-// Un shiny supporte mieux l'ennui et la fatigue : ses deux maximums sont plus hauts.
-const SHINY_LIMIT_BONUS = 2;
+// Un shiny supporte mieux l'ennui et la fatigue : ses deux maximums sont plus hauts (SHINY_LIMIT_BONUS).
 const maxBoredomOf = (champion: { shiny?: boolean }) =>
   MAX_BOREDOM + (champion.shiny ? SHINY_LIMIT_BONUS : 0);
 const maxFatigueOf = (champion: { shiny?: boolean }) =>
@@ -605,10 +609,10 @@ function ChampionCard({
               {progress.games} partie{progress.games > 1 ? "s" : ""}
             </em>
             <div
-              className={`boredom ${progress.boredom >= maxBoredom - 1 ? "high" : ""}`}
+              className={`boredom ${boredomAtRisk(progress.boredom, maxBoredom) ? "high" : ""}`}
               role="img"
               aria-label={`Ennui ${progress.boredom} sur ${maxBoredom}`}
-              title={`Ennui ${progress.boredom}/${maxBoredom} : +1 par game sans le jouer, il s'enfuit à ${maxBoredom}`}
+              title={`Ennui ${progress.boredom}/${maxBoredom} : +${BOREDOM_GAIN} par game sans le jouer, il s'enfuit à ${maxBoredom}`}
             >
               <em>Ennui</em>
               {Array.from({ length: maxBoredom }, (_, step) => (
@@ -5571,7 +5575,7 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
                 <b>Défaite</b> : le champion joué est perdu.
               </li>
               <li>
-                <b>Ennui</b> : +1 pour chaque champion de l'équipe à chaque partie jouée sans lui,
+                <b>Ennui</b> : +{BOREDOM_GAIN} pour chaque champion de l'équipe à chaque partie jouée sans lui,
                 remis à 0 quand tu le joues. À {MAX_BOREDOM}, il s'enfuit.
               </li>
               <li>
@@ -5949,7 +5953,7 @@ function DashboardPage({
                     </span>
                   </div>
                   <div className="dashboard-gauges">
-                    <span className={champion.boredom >= maxBoredomOf(champion) - 1 ? "danger" : ""}>
+                    <span className={boredomAtRisk(champion.boredom, maxBoredomOf(champion)) ? "danger" : ""}>
                       Ennui {champion.boredom}/{maxBoredomOf(champion)}
                     </span>
                     <span
@@ -6695,7 +6699,7 @@ function applyMatches(
         if (champion.streak > 0) champion.overexposure += OVEREXPOSURE_GAIN;
         champion.streak += 1;
       } else {
-        champion.boredom += 1;
+        champion.boredom += BOREDOM_GAIN;
         champion.streak = 0; // un autre champion a été joué : la série s'arrête
         champion.overexposure = Math.max(champion.overexposure - OVEREXPOSURE_DECAY, 0);
       }
@@ -6852,7 +6856,7 @@ function buildSyncReport(
     );
   }
   outcome.inventory
-    .filter((champion) => champion.boredom === maxBoredomOf(champion) - 1)
+    .filter((champion) => boredomAtRisk(champion.boredom, maxBoredomOf(champion)))
     .forEach((champion) =>
       lines.push({
         kind: "info",
@@ -9110,14 +9114,17 @@ export default function App({ account }: { account: Account }) {
         if (occupiedSlots >= MAX_INVENTORY_SIZE) return;
         // Pas de doublon : un champion déjà dans l'équipe n'est pas ajouté une seconde fois.
         if (next.some((item) => item.id === champion.id)) return;
+        // Ennui et fatigue de départ (réglages), gardés sous les maximums : il n'arrive ni sur le
+        // départ, ni épuisé.
+        const limits = { shiny: shiny.has(champion.id) };
         next.push({
           ...champion,
           quantity: 1,
           wins: 0,
           games: 0,
-          boredom: 0,
+          boredom: Math.min(START_BOREDOM, maxBoredomOf(limits) - 1),
           streak: 0,
-          overexposure: 0,
+          overexposure: Math.min(START_FATIGUE, maxFatigueOf(limits) - 1),
           addedAt: now,
           syncedAt: now,
           ...(shiny.has(champion.id) ? { shiny: true } : {}),
@@ -10544,7 +10551,7 @@ export default function App({ account }: { account: Account }) {
                   </span>
                   <div>
                     <strong>Niveau, défaite, ennui</strong>
-                    <p>+1 niveau/victoire · défaite : perdu · ennui max {MAX_BOREDOM}</p>
+                    <p>+1 niveau/victoire · défaite : perdu · ennui +{BOREDOM_GAIN}/game sans lui, max {MAX_BOREDOM}</p>
                   </div>
                 </div>
                 <div className="rule-line">

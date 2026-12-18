@@ -8,8 +8,13 @@ import { supabase } from "./supabase";
 // valeur à jour. Une valeur absente, invalide ou hors limites garde sa valeur par défaut.
 
 export let MAX_INVENTORY_SIZE = 6;
-// À ce niveau d'ennui, le champion s'enfuit de l'équipe.
+// Ennui : +BOREDOM_GAIN à chaque partie jouée sans le champion, remis à 0 quand il est joué.
+// À MAX_BOREDOM, le champion s'enfuit de l'équipe.
 export let MAX_BOREDOM = 6;
+export let BOREDOM_GAIN = 1;
+// Ennui et fatigue d'un champion à son arrivée dans l'équipe (gardés sous leurs maximums).
+export let START_BOREDOM = 0;
+export let START_FATIGUE = 0;
 // Fatigue : +OVEREXPOSURE_GAIN à chaque partie jouée d'affilée avec le champion (dès la 2e),
 // −OVEREXPOSURE_DECAY à chaque partie jouée avec un autre. À MAX_OVEREXPOSURE ou plus, le champion
 // est épuisé : injouable jusqu'à ce que sa fatigue retombe à 0, sauf s'il est le dernier de
@@ -17,6 +22,8 @@ export let MAX_BOREDOM = 6;
 export let MAX_OVEREXPOSURE = 5;
 export let OVEREXPOSURE_GAIN = 2;
 export let OVEREXPOSURE_DECAY = 1;
+// Un shiny supporte mieux l'ennui et la fatigue : ses deux maximums sont plus hauts d'autant.
+export let SHINY_LIMIT_BONUS = 2;
 // Points par partie gagnée ou perdue.
 export let WIN_POINTS = 10;
 export let LOSS_POINTS = 10;
@@ -52,9 +59,13 @@ type Spec = { min: number; max: number; integer: boolean; set: (value: number) =
 const SPECS: Record<string, Spec> = {
   max_inventory_size: { min: 1, max: 12, integer: true, set: (v) => (MAX_INVENTORY_SIZE = v) },
   max_boredom: { min: 1, max: 30, integer: true, set: (v) => (MAX_BOREDOM = v) },
+  boredom_gain: { min: 0, max: 10, integer: true, set: (v) => (BOREDOM_GAIN = v) },
+  start_boredom: { min: 0, max: 30, integer: true, set: (v) => (START_BOREDOM = v) },
+  start_fatigue: { min: 0, max: 30, integer: true, set: (v) => (START_FATIGUE = v) },
   max_fatigue: { min: 1, max: 30, integer: true, set: (v) => (MAX_OVEREXPOSURE = v) },
   fatigue_gain: { min: 0, max: 10, integer: true, set: (v) => (OVEREXPOSURE_GAIN = v) },
   fatigue_decay: { min: 0, max: 10, integer: true, set: (v) => (OVEREXPOSURE_DECAY = v) },
+  shiny_limit_bonus: { min: 0, max: 30, integer: true, set: (v) => (SHINY_LIMIT_BONUS = v) },
   win_points: { min: 0, max: 1000, integer: true, set: (v) => (WIN_POINTS = v) },
   loss_points: { min: 0, max: 1000, integer: true, set: (v) => (LOSS_POINTS = v) },
   level_base_points: { min: 0, max: 1000, integer: false, set: (v) => (LEVEL_BASE_POINTS = v) },
@@ -108,6 +119,11 @@ export async function loadGameSettings(): Promise<void> {
 // `max` : fatigue maximale du champion (plus haute pour un shiny).
 export const overexposureAtRisk = (overexposure: number, max = MAX_OVEREXPOSURE) =>
   overexposure + OVEREXPOSURE_GAIN >= max;
+
+// La prochaine partie jouée sans lui ferait fuir le champion.
+// `max` : ennui maximal du champion (plus haut pour un shiny).
+export const boredomAtRisk = (boredom: number, max = MAX_BOREDOM) =>
+  BOREDOM_GAIN > 0 && boredom + BOREDOM_GAIN >= max;
 
 export const levelUpPoints = (level: number) =>
   level < 2 ? 0 : Math.round(LEVEL_BASE_POINTS * LEVEL_GROWTH ** (level - 2));

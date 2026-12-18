@@ -104,10 +104,14 @@ create trigger game_settings_touch before update on public.game_settings
 -- Valeurs par défaut (n'écrase pas une valeur déjà modifiée).
 insert into public.game_settings (key, value, description) values
   ('max_inventory_size', 6,    'Places dans l''équipe (entier, 1 à 12). Baisser en cours de run retire les derniers champions arrivés.'),
-  ('max_boredom',        6,    'Ennui auquel un champion s''enfuit : +1 par partie jouée sans lui (entier, 1 à 30).'),
+  ('max_boredom',        6,    'Ennui auquel un champion s''enfuit (entier, 1 à 30).'),
+  ('start_boredom',      0,    'Ennui d''un champion à son arrivée dans l''équipe ; plafonné juste sous le maximum (entier, 0 à 30).'),
+  ('start_fatigue',      0,    'Fatigue d''un champion à son arrivée dans l''équipe ; plafonnée juste sous le maximum (entier, 0 à 30).'),
+  ('boredom_gain',       1,    'Ennui gagné par chaque champion de l''équipe à chaque partie jouée sans lui, remis à 0 quand il est joué (entier, 0 à 10).'),
   ('max_fatigue',        5,    'Fatigue à partir de laquelle un champion est épuisé et injouable jusqu''à 0 (entier, 1 à 30).'),
   ('fatigue_gain',       2,    'Fatigue gagnée par partie jouée d''affilée avec le même champion, dès la 2e (entier, 0 à 10).'),
   ('fatigue_decay',      1,    'Fatigue perdue par partie jouée avec un autre champion (entier, 0 à 10).'),
+  ('shiny_limit_bonus',  2,    'Ennui et fatigue maximums en plus pour un champion shiny (entier, 0 à 30).'),
   ('win_points',         10,   'Points gagnés par victoire (entier, 0 à 1000).'),
   ('loss_points',        10,   'Points perdus par défaite (entier, 0 à 1000).'),
   ('level_base_points',  5,    'Points du passage au niveau 2 (0 à 1000).'),
