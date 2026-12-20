@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Coussin moelleux : gros coussin rebondi et capitonné, enfoncé au centre par un bouton. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="45%" r="75%"><stop offset="0" stop-color="#3d2a5c"/><stop offset="1" stop-color="#07040d"/></radialGradient>
+    <radialGradient id="body" cx="40%" cy="26%" r="85%"><stop offset="0" stop-color="#ffe3ee"/><stop offset="0.35" stop-color="#f7a3c4"/><stop offset="0.7" stop-color="#d9608f"/><stop offset="1" stop-color="#82264f"/></radialGradient>
+    <radialGradient id="dip" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#6e1c42" stop-opacity="0.85"/><stop offset="0.45" stop-color="#8f2c58" stop-opacity="0.4"/><stop offset="1" stop-color="#a8386a" stop-opacity="0"/></radialGradient>
+    <radialGradient id="button" cx="38%" cy="32%" r="75%"><stop offset="0" stop-color="#fff3c0"/><stop offset="0.55" stop-color="#e3ae42"/><stop offset="1" stop-color="#7a4a0c"/></radialGradient>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="fold" x="-40%" y="-40%" width="180%" height="180%"><feGaussianBlur stdDeviation="1.1"/></filter>
+    <path id="shape" d="M17 29 C23 23 31 25 38 23 C54 18 74 18 90 23 C97 25 105 23 111 29 C116 35 111 42 113 49 C117 60 117 72 113 82 C111 89 116 95 111 101 C105 107 97 104 90 106 C74 111 54 111 38 106 C31 104 23 107 17 101 C12 95 17 89 15 82 C11 72 11 60 15 49 C17 42 12 35 17 29 Z"/>
+    <clipPath id="in"><use href="#shape"/></clipPath>
+  </defs>
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <ellipse cx="64" cy="110" rx="50" ry="9" fill="#000" opacity="0.6" filter="url(#soft)"/>
+  <g transform="rotate(-7 64 64)">
+    <use href="#shape" fill="url(#body)"/>
+    <g clip-path="url(#in)">
+      <!-- Ventre ombré en bas, quatre bourrelets éclairés autour du creux. -->
+      <path d="M8 88 Q64 116 120 84 V124 H8 Z" fill="#5e1a3e" opacity="0.45" filter="url(#soft)"/>
+      <g fill="#fff" filter="url(#soft)">
+        <ellipse cx="62" cy="34" rx="27" ry="8" opacity="0.6"/>
+        <ellipse cx="30" cy="62" rx="8" ry="18" opacity="0.4"/>
+        <ellipse cx="97" cy="62" rx="7" ry="17" opacity="0.22"/>
+        <ellipse cx="64" cy="91" rx="23" ry="6" opacity="0.25"/>
+      </g>
+      <ellipse cx="64" cy="65" rx="30" ry="26" fill="url(#dip)"/>
+      <!-- Plis du tissu, qui partent du bouton et s'estompent. -->
+      <g fill="#7a2249" opacity="0.6" filter="url(#fold)">
+        <path d="M62 62 Q48 50 33 41 Q46 54 61 66 Z"/><path d="M66 62 Q80 50 95 41 Q82 54 67 66 Z"/>
+        <path d="M62 68 Q48 79 34 90 Q48 82 64 70 Z"/><path d="M66 68 Q80 79 94 90 Q80 82 65 70 Z"/>
+        <path d="M62 61 Q61 50 64 41 Q66 50 66 61 Z"/><path d="M62 69 Q62 79 65 87 Q67 79 66 69 Z"/>
+      </g>
+    </g>
+    <!-- Passepoil cousu sur le bord, pincé aux coins. -->
+    <use href="#shape" fill="none" stroke="#7a2249" stroke-width="4.5"/>
+    <use href="#shape" fill="none" stroke="#ffc4da" stroke-width="2" stroke-dasharray="5 2.5"/>
+    <g fill="none" stroke="#8f2c58" stroke-width="2" stroke-linecap="round" opacity="0.7">
+      <path d="M22 34 Q28 37 31 43 M27 31 Q33 33 37 36"/><path d="M106 34 Q100 37 97 43 M101 31 Q95 33 91 36"/>
+      <path d="M22 96 Q28 93 31 87 M27 99 Q33 97 37 94"/><path d="M106 96 Q100 93 97 87 M101 99 Q95 97 91 94"/>
+    </g>
+    <ellipse cx="64" cy="65" rx="6.5" ry="5.8" fill="url(#button)" stroke="#5a2a10" stroke-width="1.5"/>
+  </g>
+</svg>

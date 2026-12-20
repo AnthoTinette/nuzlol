@@ -24,8 +24,12 @@ import {
   bribeBonus,
   shinyBonus,
   ITEMS,
+  isTrinket,
+  TRINKET_POWERS,
+  trinketPower,
   type ItemBag,
   type ItemDef,
+  type TrinketPower,
 } from "./items";
 import {
   ASSIST_PERCENT,
@@ -77,6 +81,8 @@ type InventoryChampion = Champion & {
   syncedAt: number; // fin de la dernière partie prise en compte (timestamp)
   shiny?: boolean; // version shiny, tirée à la capture (SHINY_PERCENT)
   nickname?: string; // surnom donné par le joueur dans l'inventaire
+  trinket?: string; // trinket porté (identifiant de l'objet), un seul à la fois
+  trinketAt?: number; // pose du trinket : il n'agit que sur les parties jouées ensuite
 };
 
 const MAX_NICKNAME_LENGTH = 20;
@@ -206,10 +212,12 @@ function stableRandom(text: string) {
 
 // Objet trouvé après une partie (un au plus) : toujours sur une victoire MVP ou ACE, sinon
 // ITEM_DROP_PERCENT par victoire et DEFEAT_ITEM_DROP_PERCENT par défaite. `boost` : chance
-// minimale (en %) donnée par un aspirateur actif (Dyson), victoire ou défaite.
-function itemDropOf(match: MatchSummary, boost = 0): string | null {
+// minimale (en %) donnée par un aspirateur actif (Dyson), victoire ou défaite. `bonus` : points de
+// % ajoutés par le trinket du champion joué.
+function itemDropOf(match: MatchSummary, boost = 0, bonus = 0): string | null {
   const guaranteed = match.win && Boolean(match.rating?.badge);
-  const chance = Math.max(match.win ? ITEM_DROP_PERCENT : DEFEAT_ITEM_DROP_PERCENT, boost);
+  const chance =
+    Math.max(match.win ? ITEM_DROP_PERCENT : DEFEAT_ITEM_DROP_PERCENT, boost) + bonus;
   if (!guaranteed && stableRandom(`${match.id}:drop`) * 100 >= chance) return null;
   const total = ITEMS.reduce((sum, item) => sum + item.weight, 0);
   if (total <= 0) return null;
@@ -307,10 +315,36 @@ const levelOf = (champion: { wins: number; shiny?: boolean }) =>
   startLevelOf(champion) + champion.wins;
 
 // Un shiny supporte mieux l'ennui et la fatigue : ses deux maximums sont plus hauts (SHINY_LIMIT_BONUS).
-const maxBoredomOf = (champion: { shiny?: boolean }) =>
-  MAX_BOREDOM + (champion.shiny ? SHINY_LIMIT_BONUS : 0);
-const maxFatigueOf = (champion: { shiny?: boolean }) =>
-  MAX_OVEREXPOSURE + (champion.shiny ? SHINY_LIMIT_BONUS : 0);
+// Certains trinkets les changent aussi (jamais sous 1).
+const maxBoredomOf = (champion: { shiny?: boolean; trinket?: string }) =>
+  Math.max(
+    MAX_BOREDOM +
+      (champion.shiny ? SHINY_LIMIT_BONUS : 0) +
+      (trinketPower(champion)?.boredomMax ?? 0),
+    1,
+  );
+const maxFatigueOf = (champion: { shiny?: boolean; trinket?: string }) =>
+  Math.max(
+    MAX_OVEREXPOSURE +
+      (champion.shiny ? SHINY_LIMIT_BONUS : 0) +
+      (trinketPower(champion)?.fatigueMax ?? 0),
+    1,
+  );
+
+// Pouvoir du trinket d'un champion pour une partie : seulement si elle a été jouée après la pose.
+const trinketPowerAt = (champion: InventoryChampion | undefined, playedAt: number) =>
+  champion && playedAt > (champion.trinketAt ?? 0) ? trinketPower(champion) : undefined;
+
+// Champion joué dans cette partie avec un trinket actif, pour la roue.
+type TrinketCarrier = { champion: InventoryChampion; power: TrinketPower };
+function trinketCarrierOf(
+  match: MatchSummary,
+  team: InventoryChampion[],
+): TrinketCarrier | undefined {
+  const champion = team.find((item) => normalize(item.id) === normalize(match.championName));
+  const power = trinketPowerAt(champion, match.playedAt);
+  return champion && power ? { champion, power } : undefined;
+}
 
 // Points que coûte le départ d'un champion, et ce qu'il vaut : seuls les niveaux vraiment gagnés
 // (au-delà de son niveau d'arrivée) comptent.
@@ -577,7 +611,7 @@ function ChampionCard({
   shiny = false,
   nameField,
 }: {
-  champion: Champion & { nickname?: string };
+  champion: Champion & { nickname?: string; trinket?: string };
   nameField?: React.ReactNode; // remplace le nom pendant qu'on renomme le champion
   index: number;
   compact?: boolean;
@@ -591,8 +625,8 @@ function ChampionCard({
 }) {
   // Shiny : portrait recoloré (teinte dominante passée à l'opposée, peau protégée).
   const portrait = useShinyArt(imageUrl(champion.id), shiny, loadingUrl(champion.id));
-  const maxBoredom = maxBoredomOf({ shiny });
-  const maxFatigue = maxFatigueOf({ shiny });
+  const maxBoredom = maxBoredomOf({ shiny, trinket: champion.trinket });
+  const maxFatigue = maxFatigueOf({ shiny, trinket: champion.trinket });
 
   function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
     if (!selectable || locked || selectionState) return;
@@ -726,6 +760,10 @@ type WheelSpins = {
   pickShiny?: boolean;
   // Spray n' Pray : un champion peut encore être retiré de la roue avant le premier lancer.
   repel?: boolean;
+  // Trinket du champion joué : celui qui est perdu si la roue tombe sur « Dans le cul », et les
+  // points de % de chance shiny ajoutés à cette roue.
+  risk?: string;
+  shinyBonus?: number;
 };
 function loadWheelSpins(): WheelSpins | null {
   try {
@@ -740,6 +778,8 @@ function loadWheelSpins(): WheelSpins | null {
         ...(raw.pick === true ? { pick: true } : {}),
         ...(typeof raw.pickShiny === "boolean" ? { pickShiny: raw.pickShiny } : {}),
         ...(raw.repel === true ? { repel: true } : {}),
+        ...(typeof raw.risk === "string" ? { risk: raw.risk } : {}),
+        ...(typeof raw.shinyBonus === "number" ? { shinyBonus: raw.shinyBonus } : {}),
       };
     }
   } catch {
@@ -813,6 +853,7 @@ type WheelWinner = {
   shinyChance?: number; // chance shiny au moment du tirage (potion shiny comprise)
   potion?: boolean; // potion shiny active comptée dans ce tirage
   picked?: boolean; // choisi à la main grâce à une Ball Sac, sans lancer la roue
+  trinketLoss?: string; // nom du champion perdu à cause de son trinket sur ce tirage raté
 };
 type EntryType = "champion" | "text";
 
@@ -1806,6 +1847,11 @@ function WheelResultDialog({
             <strong>{wheelLabel(winner)}</strong>
           </div>
         )}
+        {winner.trinketLoss && (
+          <p className="trinket-loss" role="alert">
+            <strong>{winner.trinketLoss} est perdu</strong> : c'était le prix de son trinket.
+          </p>
+        )}
 
         <p className="wheel-hint">
           {winner.picked
@@ -1817,7 +1863,7 @@ function WheelResultDialog({
         {winner.shiny && (
           <p className="shiny-announce">
             ✨ Version shiny ! Seulement {formatPercent(winner.shinyChance ?? SHINY_PERCENT)} de
-            chance{(winner.shinyChance ?? SHINY_PERCENT) > SHINY_PERCENT ? " avec ta potion" : " à chaque capture"}. Il
+            chance{(winner.shinyChance ?? SHINY_PERCENT) > SHINY_PERCENT ? " avec tes bonus" : " à chaque capture"}. Il
             arrive directement niveau {SHINY_START_LEVEL}.
           </p>
         )}
@@ -1903,9 +1949,12 @@ function ChampionWheel({
   onRemoveFromTeam,
   lastChance = false,
   onLastChanceLost,
-  shinyBoost = 0,
+  onTrinketMiss,
+  shinyBoost: potionBoost = 0,
   onLog,
 }: {
+  // Trinket à risque : la roue a raté. Renvoie le nom du champion perdu (null : plus dans l'équipe).
+  onTrinketMiss?: (championId: string) => string | null;
   // Journal : tirage tombé sur une entrée sans champion, champion repoussé.
   onLog?: (entry: JournalInput) => void;
   catalog: Champion[];
@@ -1939,6 +1988,10 @@ function ChampionWheel({
   const pendingWinner = useRef<WheelWinner | null>(null);
   const [spins, setSpins] = useState<WheelSpins | null>(loadWheelSpins);
   const spinsLeft = spins ? Math.max(spins.allowed - spins.used, 0) : Infinity;
+  // Chance shiny ajoutée à cette roue : potion active, et trinket du champion joué.
+  const shinyBoost = potionBoost + (spins?.shinyBonus ?? 0);
+  // Champion perdu si cette roue tombe sur « Dans le cul ».
+  const atRisk = spins?.risk ? team.find((champion) => champion.id === spins.risk) : undefined;
   // Ball Sac : tant que le champion choisi n'est pas ajouté, on choisit au lieu de lancer.
   const pickMode = Boolean(spins?.pick) && spinsLeft > 0;
   // Spray n' Pray : un champion peut être repoussé tant que la roue n'a pas été lancée.
@@ -2008,7 +2061,15 @@ function ChampionWheel({
           detail: `${formatPercent(won.chance)} de chance · pas de capture`,
         });
       }
-      setWinner(pendingWinner.current);
+      // Pacte du chasseur : le champion est perdu dès que la roue rate, même s'il reste une relance.
+      const trinketLoss =
+        won && isMissEntry(won) && spins?.risk ? onTrinketMiss?.(spins.risk) : undefined;
+      if (trinketLoss && spins) {
+        const cleared = { ...spins, risk: undefined };
+        saveWheelSpins(cleared);
+        setSpins(cleared);
+      }
+      setWinner(won && trinketLoss ? { ...won, trinketLoss } : won);
       setResultKey((key) => key + 1);
       setResultOpen(true);
     }, SPIN_DURATION_MS + 100);
@@ -2161,7 +2222,7 @@ function ChampionWheel({
       chance: (weight / totalWeight) * 100,
       shiny: Boolean(picked.champion) && rollShiny(shinyBoost),
       shinyChance: Math.min(SHINY_PERCENT + shinyBoost, 100),
-      potion: shinyBoost > 0,
+      potion: potionBoost > 0,
     };
     resetResult();
     // Le repère s'arrête à un endroit aléatoire de la carte gagnante (le tirage est déjà fait).
@@ -2187,7 +2248,7 @@ function ChampionWheel({
       chance: percentOf(weight),
       shiny,
       shinyChance: Math.min(SHINY_PERCENT + shinyBoost, 100),
-      potion: shinyBoost > 0,
+      potion: potionBoost > 0,
       picked: true,
     });
     setResultKey((key) => key + 1);
@@ -2341,6 +2402,12 @@ function ChampionWheel({
             Abandonner
           </button>
         </div>
+      )}
+      {atRisk && spinsLeft > 0 && !pickMode && (
+        <p className="trinket-loss" role="note">
+          <strong>Trinket de {displayName(atRisk)}</strong> : si la roue tombe sur «{" "}
+          {MISS_ENTRY_NAME} », {displayName(atRisk)} est perdu.
+        </p>
       )}
       <header className="inventory-header">
         <div>
@@ -3092,7 +3159,13 @@ function updateWheelFromMatches(
   const repelMatch = repelUsed ? (repelApplied ? latest!.id : firstAfter(repel!.at)) : undefined;
   if (!latest) return { notice: null, ballUsed, repelUsed, ballMatch, repelMatch };
 
-  const notice = fillWheelFromMatch(latest, catalog, applied, repelApplied);
+  const notice = fillWheelFromMatch(
+    latest,
+    catalog,
+    applied,
+    repelApplied,
+    trinketCarrierOf(latest, team),
+  );
   if (notice && repelUsed && !repelApplied && repel) {
     notice.lines.unshift(
       `${repel.def.icon} ${repel.def.name} utilisé, mais sans effet : ta dernière partie ne remplit pas la roue.`,
@@ -3120,6 +3193,8 @@ function fillWheelFromMatch(
   ball?: ItemDef,
   // Répulsif (Spray n' Pray) : un champion pourra être retiré de cette roue avant le 1er lancer.
   repel?: ItemDef,
+  // Champion joué avec un trinket actif : son pouvoir agit sur cette roue.
+  carrier?: TrinketCarrier,
 ): WheelNotice | null {
   const hasKills = Boolean(match.victims?.some((victim) => victim.count > 0));
   // Ball Sac : pas de roue à lancer, le joueur choisit parmi les champions tués.
@@ -3141,7 +3216,16 @@ function fillWheelFromMatch(
     };
   }
 
-  const entries = buildWheelEntries(match, catalog, ball ? ballBonus(ball) : 0);
+  const entries = buildWheelEntries(
+    match,
+    catalog,
+    ball ? ballBonus(ball) : 0,
+    carrier?.power.killCapture,
+  );
+  const trinketDef =
+    carrier?.champion.trinket && (carrier.power.killCapture || carrier.power.shinyBonus)
+      ? itemDef(carrier.champion.trinket)
+      : undefined;
   // Il faut au moins deux champions : en repousser un doit en laisser un autre à capturer.
   const canRepel = Boolean(repel) && entries.filter((entry) => entry.champion).length >= 2;
   const repelLine = repel
@@ -3162,12 +3246,19 @@ function fillWheelFromMatch(
     badge,
     ...(pick ? { pick: true } : {}),
     ...(canRepel ? { repel: true } : {}),
+    ...(carrier?.power.lostOnMiss ? { risk: carrier.champion.id } : {}),
+    ...(carrier?.power.shinyBonus ? { shinyBonus: carrier.power.shinyBonus } : {}),
   });
   return {
     title: "Roue mise à jour",
     lines: [
       ...(ballLine ? [ballLine] : []),
       ...(repelLine ? [repelLine] : []),
+      ...(carrier && trinketDef
+        ? [
+            `${trinketDef.icon} ${trinketDef.name} (${displayName(carrier.champion)}) : ${carrier.power.bonus}.`,
+          ]
+        : []),
       `${match.win ? "Victoire" : "Défaite"} avec ${match.championName} : ${entries
         .map((entry) => `${wheelLabel(entry)} ${formatPercent(entry.weight)}`)
         .join(" · ")}`,
@@ -3183,10 +3274,12 @@ function fillWheelFromMatch(
 // Entrées de la roue pour une victoire, sans rien enregistrer (sert aussi d'aperçu).
 // `ballBonus` : points de % de capture ajoutés par une ball active, pris sur « Dans le cul » et
 // répartis entre les champions tués au prorata de leur part (100 : plus de non-capture).
+// `killBonus` : points de % ajoutés par kill par le trinket du champion joué.
 function buildWheelEntries(
   match: MatchSummary,
   catalog: Champion[],
   ballBonus = 0,
+  killBonus = 0,
 ): WheelEntry[] {
   if (!match.victims) return [];
   // Chaque champion tué reçoit 5 % par kill. Les assists ne comptent pas champion par champion :
@@ -3198,7 +3291,7 @@ function buildWheelEntries(
     0,
   );
   // Taux plus faibles après une défaite.
-  const killPercent = match.win ? KILL_PERCENT : DEFEAT_KILL_PERCENT;
+  const killPercent = (match.win ? KILL_PERCENT : DEFEAT_KILL_PERCENT) + killBonus;
   const assistPercent = match.win ? ASSIST_PERCENT : DEFEAT_ASSIST_PERCENT;
   const assistShare = killed.length ? (totalAssists * assistPercent) / killed.length : 0;
   const raw = killed.map((victim) => ({
@@ -3231,11 +3324,13 @@ function buildWheelEntries(
 function FillWheelDialog({
   match,
   catalog,
+  team,
   onConfirm,
   onClose,
 }: {
   match: MatchSummary;
   catalog: Champion[];
+  team: InventoryChampion[]; // pour le trinket du champion joué
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -3245,7 +3340,12 @@ function FillWheelDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const entries = buildWheelEntries(match, catalog);
+  const entries = buildWheelEntries(
+    match,
+    catalog,
+    0,
+    trinketCarrierOf(match, team)?.power.killCapture,
+  );
   const badge = spinBadgeOf(match);
   const played = catalog.find((item) => normalize(item.id) === normalize(match.championName));
 
@@ -3987,9 +4087,11 @@ const formatDuration = (seconds: number) =>
 
 function MatchHistory({
   catalog,
+  team,
   onFillWheel,
 }: {
   catalog: Champion[];
+  team: InventoryChampion[];
   // Remplit la roue avec les stats d'une partie (secours si la roue ne s'est pas mise à jour).
   onFillWheel: (match: MatchSummary) => void;
 }) {
@@ -4253,6 +4355,7 @@ function MatchHistory({
         <FillWheelDialog
           match={wheelMatch}
           catalog={catalog}
+          team={team}
           onConfirm={() => {
             onFillWheel(wheelMatch);
             setWheelMatch(null);
@@ -4327,7 +4430,7 @@ type LostChampion = Champion & {
   level?: number;
   games?: number;
   wins?: number;
-  reason?: "removed" | "fled" | "defeat" | "overexposed" | "exhausted";
+  reason?: "removed" | "fled" | "defeat" | "overexposed" | "exhausted" | "trinket";
   penalty?: number; // points perdus avec ce champion
   addedAt?: number; // arrivée dans l'équipe ; absent des pertes plus anciennes (timeline du dashboard)
   shiny?: boolean;
@@ -4337,7 +4440,7 @@ type LostChampion = Champion & {
 function toLost(
   champion: InventoryChampion,
   lostAt: number,
-  reason: "removed" | "fled" | "defeat" | "overexposed" | "exhausted",
+  reason: "removed" | "fled" | "defeat" | "overexposed" | "exhausted" | "trinket",
 ): LostChampion {
   return {
     id: champion.id,
@@ -4592,6 +4695,7 @@ function LostList({ lost, finished }: { lost: LostChampion[]; finished: boolean 
             {champion.reason === "fled" ? "S'est enfui · " : ""}
             {champion.reason === "overexposed" ? "Fatigué · " : ""}
             {champion.reason === "exhausted" ? "Mort d'épuisement · " : ""}
+            {champion.reason === "trinket" ? "Perdu par son trinket · " : ""}
             {champion.reason === "defeat" ? "Défaite · " : ""}
             {finished && index === lost.length - 1 ? "Dernier champion · " : ""}
             {formatDateTime(champion.lostAt)}
@@ -4816,6 +4920,7 @@ const lossReasonLabel: Record<string, string> = {
   overexposed: "Supprimé (fatigue)",
   exhausted: "Mort d'épuisement",
   removed: "Retiré de l'équipe",
+  trinket: "Perdu par son trinket",
 };
 
 function buildTimeline(current: CurrentRun, inventory: InventoryChampion[]): TimelineEvent[] {
@@ -5690,6 +5795,26 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
             </ul>
           </section>
 
+          {SHOW_ITEMS && (
+            <section>
+              <h3>Les trinkets</h3>
+              <ul>
+                <li>
+                  Trouvés après une partie ou achetés à {MERCHANT_NAME}, ils se posent sur un
+                  champion depuis le sac : <b>un seul par champion</b>.
+                </li>
+                <li>
+                  Chaque trinket a toujours <b>un bonus et un malus</b>. Il agit sur les parties
+                  jouées après sa pose.
+                </li>
+                <li>
+                  Un trinket posé <b>ne revient pas dans le sac</b> : il est détruit s'il est retiré
+                  ou remplacé, et perdu si son champion quitte l'équipe.
+                </li>
+              </ul>
+            </section>
+          )}
+
           <section>
             <h3>Les points</h3>
             <ul>
@@ -6005,6 +6130,9 @@ function DashboardPage({
                     <span>
                       Niv. {levelOf(champion)} · {formatGames(champion.games)} · valeur{" "}
                       {valueOfChampion(champion)} pts
+                      {champion.trinket && itemDef(champion.trinket)
+                        ? ` · ${itemDef(champion.trinket)?.icon} ${itemDef(champion.trinket)?.name}`
+                        : ""}
                     </span>
                   </div>
                   <div className="dashboard-gauges">
@@ -6187,6 +6315,16 @@ function journalOfSync(
         detail: isBribe(def) && extra.bribeText ? extra.bribeText.replace(/^\S+\s/, "") : usedEffect(def),
       });
     }
+    if (game.trinketBroken) {
+      entries.push({
+        at: at + 2,
+        kind: "consumed",
+        item: game.trinketBroken,
+        champion: game.championId,
+        text: `${itemDef(game.trinketBroken)?.name ?? "Trinket"} brisé`,
+        detail: `${game.championName} survit à la défaite`,
+      });
+    }
     if (game.levelTo) {
       entries.push({
         at: at + 2,
@@ -6212,7 +6350,7 @@ function journalOfSync(
       kind: "departed",
       champion: left.champion.id,
       text: `${displayName(left.champion)} quitte l'équipe`,
-      detail: DEPARTED_LABEL[left.reason].replace(/^./, (letter) => letter.toUpperCase()),
+      detail: `${DEPARTED_LABEL[left.reason].replace(/^./, (letter) => letter.toUpperCase())}${lostTrinketText(left.champion)}`,
     });
   }
   const after = outcome.games.length
@@ -6642,7 +6780,14 @@ type SyncGame = {
   departed: { name: string; reason: FledChampion["reason"] }[]; // champions partis à la fin de la partie
   drop?: string; // objet trouvé
   moula: number; // moula gagnée sur cette partie
+  trinketBroken?: string; // trinket brisé en sauvant le champion joué d'une défaite
   used?: string[]; // objets activés consommés par cette partie (ball, Spray n' Pray, MVP, Dyson)
+};
+
+// Le trinket d'un champion part avec lui : précision ajoutée au journal.
+const lostTrinketText = (champion: { trinket?: string }) => {
+  const def = champion.trinket ? itemDef(champion.trinket) : undefined;
+  return def ? ` · ${def.name} perdu avec lui` : "";
 };
 
 // Rejoue les parties dans l'ordre : chaque champion présent à la fin d'une partie qu'il n'a pas
@@ -6722,8 +6867,13 @@ function applyMatches(
     const pointsBefore = pointsTotal(points);
     const boosted = Boolean(loot) && match.playedAt > loot!.at && lootUsed < loot!.left;
     if (boosted) lootUsed += 1;
-    const drop = itemDropOf(match, boosted ? loot!.percent : 0);
-    const earned = moulaOf(match);
+    // Trinket du champion joué, s'il le portait déjà au moment de la partie.
+    const power = trinketPowerAt(
+      eligible.find((champion) => normalize(champion.id) === playedKey),
+      match.playedAt,
+    );
+    const drop = itemDropOf(match, boosted ? loot!.percent : 0, power?.dropBonus);
+    const earned = moulaOf(match) * (power?.moulaFactor ?? 1);
     moula += earned;
     if (drop && !drops.some((found) => found.matchId === match.id))
       drops.push({
@@ -6752,16 +6902,18 @@ function applyMatches(
         champion.boredom = 0; // il a rejoué : l'ennui retombe
         // Dès la 2e partie d'affilée, la fatigue monte.
         if (champion.streak > 0) champion.overexposure += OVEREXPOSURE_GAIN;
+        champion.overexposure += power?.fatiguePerGame ?? 0;
         champion.streak += 1;
       } else {
-        champion.boredom += BOREDOM_GAIN;
+        champion.boredom +=
+          BOREDOM_GAIN + (trinketPowerAt(champion, match.playedAt)?.boredomPerGame ?? 0);
         champion.streak = 0; // un autre champion a été joué : la série s'arrête
         champion.overexposure = Math.max(champion.overexposure - OVEREXPOSURE_DECAY, 0);
       }
     }
 
-    if (match.win) points.wins += WIN_POINTS;
-    else points.losses += LOSS_POINTS;
+    if (match.win) points.wins += Math.max(WIN_POINTS + (power?.winPoints ?? 0), 0);
+    else points.losses += LOSS_POINTS + (power?.lossPoints ?? 0);
 
     // Épuisement : à MAX_OVEREXPOSURE, le champion devient injouable ; il récupère à 0.
     for (const champion of eligible) {
@@ -6778,7 +6930,14 @@ function applyMatches(
 
     // Défaite : le champion joué est perdu. Les autres s'ennuient comme d'habitude.
     const played = eligible.filter((champion) => normalize(champion.id) === playedKey);
-    const defeated = match.win ? [] : played;
+    // Ange gardien : le champion survit à cette défaite et son trinket se brise.
+    const trinketBroken =
+      !match.win && power?.survivesDefeat ? played[0]?.trinket : undefined;
+    if (trinketBroken) {
+      delete played[0].trinket;
+      delete played[0].trinketAt;
+    }
+    const defeated = match.win || trinketBroken ? [] : played;
     const leaving = team.filter((champion) => champion.boredom >= maxBoredomOf(champion));
     const removed = [...defeated, ...leaving];
     if (removed.length) {
@@ -6816,6 +6975,7 @@ function applyMatches(
         .map((item) => ({ name: displayName(item.champion), reason: item.reason })),
       drop: drops.find((found) => found.matchId === match.id)?.item,
       moula: earned,
+      ...(trinketBroken ? { trinketBroken } : {}),
       ...(boosted && loot?.item ? { used: [loot.item] } : {}),
     });
     if (!team.length) break;
@@ -6875,6 +7035,14 @@ function buildSyncReport(
               : `Votre champion ${displayName(champion)} s'est enfui car il s'est senti délaissé.`,
     }),
   );
+  outcome.games.forEach((game) => {
+    const def = game.trinketBroken ? itemDef(game.trinketBroken) : undefined;
+    if (!def) return;
+    lines.push({
+      kind: "level",
+      text: `${def.icon} ${def.name} : ${game.championName} survit à la défaite, le trinket est brisé.`,
+    });
+  });
   outcome.levelUps.forEach(({ name, to }) =>
     lines.push({ kind: "level", text: `${name} passe au niveau ${to}.` }),
   );
@@ -6992,12 +7160,27 @@ const ITEM_IMAGES = new Set([
   "ballsac",
   "praynspray",
   "dyson",
+  ...Object.keys(TRINKET_POWERS),
 ]);
+
+// Description d'un objet ; pour un trinket, son bonus et son malus sur deux lignes.
+function ItemDescription({ item }: { item: ItemDef }) {
+  const power = isTrinket(item) ? TRINKET_POWERS[item.id] : undefined;
+  if (!power) return <>{item.description}</>;
+  return (
+    <span className="trinket-text">
+      <b className="trinket-bonus">Bonus : {power.bonus}</b>
+      <b className="trinket-malus">Malus : {power.malus}</b>
+    </span>
+  );
+}
 
 // Sorte d'objet, pour sa couleur : ball (rouge), potion shiny (irisée), pot-de-vin (or), autre
 // potion (vert d'eau).
 const itemKind = (item: ItemDef) =>
-  isBall(item)
+  isTrinket(item)
+    ? "trinket"
+    : isBall(item)
     ? "ball"
     : isShinyPotion(item)
       ? "shiny"
@@ -7107,7 +7290,16 @@ const BAG_OPEN_STORAGE_KEY = "rift-vault-bag-open";
 // porte data-sort-id et reste dans sa liste (son parent) ; `onMove` déplace `id` à la place de
 // `overId`. Le clic qui suit un glisser est avalé, pour ne pas utiliser l'objet en le lâchant.
 // `order` : ordre affiché, pour animer les autres cases vers leur nouvelle place.
-function useDragSort(order: string[], onMove: (id: string, overId: string) => void) {
+// `drop` : cibles hors de la liste (cartes de l'équipe, pour un trinket). `target` renvoie l'élément
+// visé sous le pointeur, mis en avant par data-drop-target ; `onDrop` est appelé au lâcher dessus.
+function useDragSort(
+  order: string[],
+  onMove: (id: string, overId: string) => void,
+  drop?: {
+    target: (id: string, x: number, y: number) => HTMLElement | null;
+    onDrop: (id: string, target: HTMLElement) => void;
+  },
+) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const drag = useRef<{
     id: string;
@@ -7126,6 +7318,7 @@ function useDragSort(order: string[], onMove: (id: string, overId: string) => vo
   } | null>(null);
   const flip = useRef<Map<string, DOMRect> | null>(null);
   const swallowClick = useRef(false);
+  const dropTarget = useRef<HTMLElement | null>(null);
   const SETTLE = "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)";
   const cells = (list: HTMLElement) => [
     ...list.querySelectorAll<HTMLElement>(":scope > [data-sort-id]"),
@@ -7141,6 +7334,29 @@ function useDragSort(order: string[], onMove: (id: string, overId: string) => vo
     current.el.style.transform = `translate3d(${x}px, ${y}px, 0) scale(1.08)`;
   }
 
+  // Met en avant la cible sous le pointeur (aucune si null).
+  function aim(target: HTMLElement | null) {
+    if (dropTarget.current === target) return;
+    dropTarget.current?.removeAttribute("data-drop-target");
+    target?.setAttribute("data-drop-target", "");
+    dropTarget.current = target;
+  }
+
+  // Objet à déposer ailleurs : près du haut ou du bas de l'écran, la page défile toute seule.
+  function autoScroll() {
+    const current = drag.current;
+    if (!current?.active || !drop) return;
+    const EDGE = 80;
+    const y = current.pointerY;
+    const depth = y < EDGE ? y - EDGE : Math.max(y - (window.innerHeight - EDGE), 0);
+    if (depth) {
+      window.scrollBy({ top: depth / 6, behavior: "instant" });
+      place();
+      aim(drop.target(current.id, current.pointerX, y));
+    }
+    requestAnimationFrame(autoScroll);
+  }
+
   function start() {
     const current = drag.current;
     if (!current || current.active) return;
@@ -7152,14 +7368,19 @@ function useDragSort(order: string[], onMove: (id: string, overId: string) => vo
     place();
     setDraggingId(current.id);
     if (current.touch) navigator.vibrate?.(15);
+    if (drop) requestAnimationFrame(autoScroll);
   }
 
-  function end() {
+  // `cancelled` : geste interrompu par le navigateur, rien n'est déposé.
+  function end(cancelled = false) {
     const current = drag.current;
+    const target = dropTarget.current;
+    aim(null);
     if (current?.timer) window.clearTimeout(current.timer);
     drag.current = null;
     setDraggingId(null);
     if (!current?.active) return;
+    if (target && !cancelled) drop?.onDrop(current.id, target);
     swallowClick.current = true;
     window.setTimeout(() => (swallowClick.current = false), 120);
     const el = current.el;
@@ -7211,6 +7432,7 @@ function useDragSort(order: string[], onMove: (id: string, overId: string) => vo
     }
     event.preventDefault();
     place();
+    aim(drop?.target(current.id, event.clientX, event.clientY) ?? null);
     // Case survolée, d'après la place des cases dans la liste (sans leurs animations).
     const box = current.list.getBoundingClientRect();
     const px = event.clientX - box.left;
@@ -7261,15 +7483,19 @@ function useDragSort(order: string[], onMove: (id: string, overId: string) => vo
       if (drag.current?.active) event.preventDefault();
     };
     document.addEventListener("touchmove", block, { passive: false });
-    return () => document.removeEventListener("touchmove", block);
+    return () => {
+      document.removeEventListener("touchmove", block);
+      drag.current = null;
+      dropTarget.current?.removeAttribute("data-drop-target");
+    };
   }, []);
 
   const cellProps = (id: string) => ({
     "data-sort-id": id,
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => onPointerDown(event, id),
     onPointerMove,
-    onPointerUp: end,
-    onPointerCancel: end,
+    onPointerUp: () => end(),
+    onPointerCancel: () => end(true),
     onClickCapture: (event: React.MouseEvent) => {
       if (!swallowClick.current) return;
       swallowClick.current = false;
@@ -7284,11 +7510,12 @@ function useDragSort(order: string[], onMove: (id: string, overId: string) => vo
 }
 
 // Image (ou emoji) d'un objet, entourée d'un liseré à la couleur de sa rareté.
+// Un trinket a un cadre octogonal épais, pour le distinguer des autres objets (carrés).
 // `title` : infobulle native (la rareté par défaut ; "" quand une infobulle maison la remplace).
 function ItemIcon({ item, size, title }: { item: ItemDef; size: number; title?: string }) {
   return (
     <span
-      className={`item-frame rarity-${item.rarity}`}
+      className={`item-frame rarity-${item.rarity}${isTrinket(item) ? " trinket-frame" : ""}`}
       title={title ?? RARITY_LABELS[item.rarity]}
     >
       {ITEM_IMAGES.has(item.id) ? (
@@ -7357,6 +7584,30 @@ function ItemBagPanel({
     .sort((a, b) => rank(a.item.id) - rank(b.item.id) || a.index - b.index)
     .map(({ item }) => item);
   const ownedIds = owned.map((item) => item.id);
+  // Trinket glissé sur la carte d'un champion : même validation qu'après un choix dans la liste.
+  const championOf = (id: string, card: HTMLElement) => {
+    const item = itemDef(id);
+    const champion = team.find((other) => other.id === card.dataset.inventoryId);
+    return item && isTrinket(item) && champion && itemUsable(item, champion)
+      ? { item, champion }
+      : null;
+  };
+  const trinketDrop = {
+    target: (id: string, x: number, y: number) => {
+      const card = document
+        .elementsFromPoint(x, y)
+        .map((el) => el.closest<HTMLElement>("[data-inventory-id]"))
+        .find((el) => el !== null);
+      return card && championOf(id, card) ? card : null;
+    },
+    onDrop: (id: string, card: HTMLElement) => {
+      const choice = championOf(id, card);
+      if (!choice) return;
+      setNotice("");
+      setSelected(null);
+      setConfirming(choice);
+    },
+  };
   const { draggingId, cellProps } = useDragSort(ownedIds, (id, overId) => {
     const next = [...ownedIds];
     const from = next.indexOf(id);
@@ -7365,7 +7616,7 @@ function ItemBagPanel({
     next.splice(to, 0, ...next.splice(from, 1));
     // Les objets plus possédés gardent leur place à la fin, pour la retrouver s'ils reviennent.
     onReorder([...next, ...(order ?? []).filter((other) => !next.includes(other))]);
-  });
+  }, trinketDrop);
   // Objet à valider avant d'être utilisé : activé, ou utilisé sur le champion choisi.
   const [confirming, setConfirming] = useState<{
     item: ItemDef;
@@ -7385,8 +7636,15 @@ function ItemBagPanel({
       key: "potions",
       title: "Potions",
       hint: "Sur un champion, ou pour le prochain obtenu",
-      list: owned.filter((item) => !isBall(item)),
+      list: owned.filter((item) => !isBall(item) && !isTrinket(item)),
       empty: "Aucune potion pour l'instant.",
+    },
+    {
+      key: "trinkets",
+      title: "Trinkets",
+      hint: "À glisser sur un champion, un seul chacun",
+      list: owned.filter(isTrinket),
+      empty: "Aucun trinket pour l'instant.",
     },
   ];
   const total = owned.reduce((sum, item) => sum + (items[item.id] ?? 0), 0);
@@ -7418,15 +7676,23 @@ function ItemBagPanel({
               : isLoot(item)
                 ? "Un Dyson aspire déjà les objets de tes prochaines parties"
               : "Une potion shiny est déjà active pour le prochain champion"
-        : "Aucun champion n'en a besoin pour l'instant"
+        : isTrinket(item)
+          ? "Aucun champion ne peut le porter"
+          : "Aucun champion n'en a besoin pour l'instant"
       : activable
         ? "Clic : activer"
-        : "Clic : choisir le champion";
+        : isTrinket(item)
+          ? "Glisse-le sur un champion, ou clic"
+          : "Clic : choisir le champion";
     return (
       <li
         key={item.id}
         className={draggingId === item.id ? "dragging" : undefined}
-        title="Glisser pour changer l'ordre"
+        title={
+          isTrinket(item)
+            ? "Glisser sur un champion pour l'équiper"
+            : "Glisser pour changer l'ordre"
+        }
         {...cellProps(item.id)}
       >
         <button
@@ -7464,7 +7730,9 @@ function ItemBagPanel({
             <small className={`item-rarity rarity-${item.rarity}`}>
               {RARITY_LABELS[item.rarity]}
             </small>
-            <span>{item.description}</span>
+            <span>
+              <ItemDescription item={item} />
+            </span>
             <em>{action}</em>
           </span>
         </button>
@@ -7507,7 +7775,7 @@ function ItemBagPanel({
         <div className="item-bag-inner">
           <div className={`item-bag-groups${draggingId ? " is-dragging" : ""}`}>
             {groups.map((group) => (
-              <div className="item-bag-group" key={group.key}>
+              <div className={`item-bag-group ${group.key}`} key={group.key}>
                 <h3>
                   {group.title}
                   <em>{group.list.reduce((sum, item) => sum + (items[item.id] ?? 0), 0)}</em>
@@ -7558,6 +7826,10 @@ function ItemBagPanel({
             setConfirming(null);
             if (champion) {
               onUse(item.id, champion.id);
+              if (isTrinket(item)) {
+                setNotice(`${item.icon} ${item.name} posé sur ${displayName(champion)}.`);
+                return;
+              }
               const after = applyItem(item, champion);
               setNotice(
                 `${item.icon} ${item.name} utilisé sur ${displayName(champion)} : fatigue ${after.overexposure}/${maxFatigueOf(champion)}, ennui ${after.boredom}/${maxBoredomOf(champion)}${champion.exhausted && !after.exhausted ? ", il n'est plus épuisé" : ""}.`,
@@ -7782,7 +8054,9 @@ function MerchantDialog({
                 </span>
                 <small className={`item-rarity rarity-${def.rarity}`}>{RARITY_LABELS[def.rarity]}</small>
                 <strong>{def.name}</strong>
-                <p>{def.description}</p>
+                <p>
+                  <ItemDescription item={def} />
+                </p>
                 <button
                   className="merchant-buy"
                   onClick={() => buy(index)}
@@ -7835,6 +8109,7 @@ function ItemConfirmDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   const after = champion ? applyItem(item, champion) : undefined;
+  const worn = champion?.trinket ? itemDef(champion.trinket) : undefined;
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -7862,7 +8137,18 @@ function ItemConfirmDialog({
         </div>
         <h2 id="item-confirm-title">{item.name}</h2>
         <p id="item-confirm-effect">
-          {champion && after ? (
+          {champion && isTrinket(item) ? (
+            <>
+              Sur <strong>{displayName(champion)}</strong>
+              <ItemDescription item={item} />
+              {worn && (
+                <strong className="trinket-warning">
+                  {worn.name}, qu'il porte déjà, sera détruit.
+                </strong>
+              )}
+              Une fois posé, il ne revient plus dans le sac.
+            </>
+          ) : champion && after ? (
             <>
               Sur <strong>{displayName(champion)}</strong> : fatigue {champion.overexposure} → <strong>{after.overexposure}</strong>/
               {maxFatigueOf(champion)} · Ennui {champion.boredom} → <strong>{after.boredom}</strong>/
@@ -7880,7 +8166,7 @@ function ItemConfirmDialog({
           <div className="item-confirm-buttons">
             <button className="primary-button" onClick={onConfirm} autoFocus>
               <Icon name="check" />
-              {champion ? "Utiliser" : "Activer"}
+              {champion ? (isTrinket(item) ? "Poser" : "Utiliser") : "Activer"}
             </button>
             <button className="secondary-button" onClick={onClose}>
               Annuler
@@ -7930,7 +8216,9 @@ function ItemUseDialog({
           <ItemIcon item={item} size={22} /> {item.name.toUpperCase()}
         </div>
         <h2 id="item-title">Sur quel champion ?</h2>
-        <p>{item.description}</p>
+        <p>
+          <ItemDescription item={item} />
+        </p>
         <ul className="item-targets">
           {team.map((champion) => {
             const usable = itemUsable(item, champion);
@@ -7939,7 +8227,13 @@ function ItemUseDialog({
                 <button
                   onClick={() => onPick(champion)}
                   disabled={!usable}
-                  title={usable ? `Utiliser sur ${displayName(champion)}` : "N'en a pas besoin"}
+                  title={
+                    usable
+                      ? `Utiliser sur ${displayName(champion)}`
+                      : isTrinket(item)
+                        ? "Le porte déjà"
+                        : "N'en a pas besoin"
+                  }
                 >
                   <img src={imageUrl(champion.id)} alt="" />
                   <span>
@@ -7947,6 +8241,9 @@ function ItemUseDialog({
                     <small>
                       {champion.exhausted ? "Épuisé · " : ""}Fatigue {champion.overexposure}/
                       {maxFatigueOf(champion)} · Ennui {champion.boredom}/{maxBoredomOf(champion)}
+                      {isTrinket(item) && champion.trinket && itemDef(champion.trinket)
+                        ? ` · porte ${itemDef(champion.trinket)?.name}`
+                        : ""}
                     </small>
                   </span>
                 </button>
@@ -7954,6 +8251,85 @@ function ItemUseDialog({
             );
           })}
         </ul>
+      </div>
+    </div>
+  );
+}
+
+// Image du trinket porté, sur la carte du champion dans l'inventaire.
+function TrinketBadge({
+  champion,
+  item,
+  onOpen,
+}: {
+  champion: InventoryChampion;
+  item: ItemDef;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      className="trinket-badge"
+      onClick={onOpen}
+      aria-label={`Trinket de ${displayName(champion)} : ${item.name}`}
+      title={`${item.name}\n${item.description}`}
+    >
+      <ItemIcon item={item} size={44} title="" />
+    </button>
+  );
+}
+
+// Trinket porté par un champion (clic sur son image dans l'inventaire) : bonus, malus, destruction.
+function TrinketDialog({
+  champion,
+  item,
+  onDestroy,
+  onClose,
+}: {
+  champion: InventoryChampion;
+  item: ItemDef;
+  onDestroy: () => void;
+  onClose: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal item-modal item-confirm"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="trinket-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+        <div className="item-confirm-art">
+          <ItemIcon item={item} size={88} />
+        </div>
+        <h2 id="trinket-title">{item.name}</h2>
+        <p>
+          Porté par <strong>{displayName(champion)}</strong>
+          <ItemDescription item={item} />
+          Il est perdu si le champion quitte l'équipe.
+        </p>
+        <div className="item-confirm-buttons">
+          <button className="primary-button" onClick={onClose} autoFocus>
+            Garder
+          </button>
+          <button
+            className="secondary-button"
+            onClick={() => (confirming ? onDestroy() : setConfirming(true))}
+          >
+            <Icon name="trash" size={16} />
+            {confirming ? "Confirmer la destruction" : "Détruire"}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -8277,8 +8653,14 @@ function SyncRecapDialog({
                   )}
                 </dl>
 
-                {(game.levelTo || game.departed.length > 0) && (
+                {(game.levelTo || game.trinketBroken || game.departed.length > 0) && (
                   <ul className="recap-events">
+                    {game.trinketBroken && (
+                      <li className="level">
+                        {itemDef(game.trinketBroken)?.name ?? "Trinket"} brisé :{" "}
+                        {nameOf(game.championName)} survit à la défaite
+                      </li>
+                    )}
                     {game.levelTo && (
                       <li className="level">
                         {nameOf(game.championName)} passe au niveau {game.levelTo}
@@ -8326,7 +8708,9 @@ function SyncRecapDialog({
                     <div>
                       <em>{match.win ? "Objet trouvé" : "Objet trouvé malgré la défaite"}</em>
                       <strong>{def.name}</strong>
-                      <p>{def.description}</p>
+                      <p>
+                        <ItemDescription item={def} />
+                      </p>
                     </div>
                   </div>
                 ) : (
@@ -8791,6 +9175,8 @@ export default function App({ account }: { account: Account }) {
 
   // Champion dont on modifie le surnom dans l'inventaire.
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  // Champion dont on regarde le trinket dans l'inventaire.
+  const [trinketOf, setTrinketOf] = useState<string | null>(null);
 
   const [run, setRun] = useState<RunState>(loadRun);
   const [runLog, setRunLog] = useState<RunLog>(loadRunLog);
@@ -8832,7 +9218,12 @@ export default function App({ account }: { account: Account }) {
   // objets qui agissent sur la roue : activés avant, ils s'appliquent à cette partie.
   function simulateMatch(win: boolean) {
     const team = latest.current.inventory.filter((champion) => !champion.exhausted);
-    const player = [...team].sort((a, b) => (a.overexposure ?? 0) - (b.overexposure ?? 0))[0];
+    // Un porteur de trinket passe en premier, pour tester son pouvoir.
+    const player = [...team].sort(
+      (a, b) =>
+        Number(Boolean(b.trinket)) - Number(Boolean(a.trinket)) ||
+        (a.overexposure ?? 0) - (b.overexposure ?? 0),
+    )[0];
     if (!player) {
       window.alert("Aucun champion jouable dans l'équipe : charge d'abord un scénario de test.");
       return;
@@ -9572,7 +9963,13 @@ export default function App({ account }: { account: Account }) {
 
   // Historique : refait la roue à partir d'une victoire choisie (si la mise à jour auto a raté).
   function fillWheelFromHistory(match: MatchSummary) {
-    const notice = fillWheelFromMatch(match, latest.current.championCatalog);
+    const notice = fillWheelFromMatch(
+      match,
+      latest.current.championCatalog,
+      undefined,
+      undefined,
+      trinketCarrierOf(match, latest.current.inventory),
+    );
     if (!notice) return;
     setWheelNotice(notice);
     setWheelVersion((version) => version + 1);
@@ -10034,6 +10431,82 @@ export default function App({ account }: { account: Account }) {
     });
   }
 
+  // Pose un trinket du sac sur un champion. Celui qu'il portait déjà est détruit : un trinket posé
+  // ne revient jamais dans le sac, sinon on pourrait l'ôter juste avant de subir son malus.
+  function equipTrinket(def: ItemDef, champion: InventoryChampion) {
+    const worn = champion.trinket ? itemDef(champion.trinket) : undefined;
+    logJournal({
+      kind: "use",
+      item: def.id,
+      champion: champion.id,
+      text: `${def.name} posé sur ${displayName(champion)}`,
+      detail: `${def.description}${worn ? ` ${worn.name} est détruit.` : ""}`,
+    });
+    changeTrinket(champion.id, { trinket: def.id, trinketAt: Date.now() });
+    setRunLog((state) => ({
+      ...state,
+      current: {
+        ...state.current,
+        items: { ...state.current.items, [def.id]: (state.current.items?.[def.id] ?? 0) - 1 },
+      },
+    }));
+  }
+
+  function changeTrinket(
+    championId: string,
+    change: { trinket: string | undefined; trinketAt: number | undefined },
+  ) {
+    setInventory((team) =>
+      team.map((item) => {
+        if (item.id !== championId) return item;
+        const next = { ...item, ...change };
+        // Ennui maximal abaissé : le champion reste juste en dessous, sans s'enfuir aussitôt.
+        return { ...next, boredom: Math.min(next.boredom, maxBoredomOf(next) - 1) };
+      }),
+    );
+  }
+
+  function destroyTrinket(champion: InventoryChampion, def: ItemDef) {
+    setTrinketOf(null);
+    logJournal({
+      kind: "consumed",
+      item: def.id,
+      champion: champion.id,
+      text: `${def.name} détruit`,
+      detail: `Retiré de ${displayName(champion)}`,
+    });
+    changeTrinket(champion.id, { trinket: undefined, trinketAt: undefined });
+  }
+
+  // Trinket à risque : la roue de sa partie est tombée sur « Dans le cul », son porteur est perdu.
+  // S'il était le dernier, la run passe en dernière chance : une relance peut encore la sauver,
+  // sinon elle se termine à la fermeture du résultat.
+  function loseToTrinket(championId: string): string | null {
+    const { inventory: team, run: currentRun } = latest.current;
+    const champion = team.find((item) => item.id === championId);
+    if (!currentRun.started || !champion) return null;
+    const at = Date.now();
+    const penalty = penaltyOf(champion);
+    const name = displayName(champion);
+    logJournal({
+      at,
+      kind: "departed",
+      champion: champion.id,
+      text: `${name} quitte l'équipe`,
+      detail: `Perdu par son trinket${penalty ? ` · ${signed(-penalty)} pts` : ""}${lostTrinketText(champion)}`,
+    });
+    const next = team.filter((item) => item.id !== championId);
+    commitInventory(
+      next,
+      [toLost(champion, at, "trinket")],
+      -penalty,
+      0,
+      [{ at, delta: -penalty, label: `${name} perdu par son trinket` }],
+      next.length === 0,
+    );
+    return name;
+  }
+
   // Utilise un objet du sac sur un champion de l'équipe.
   function consumeItem(item: string, championId: string) {
     const { inventory: current, runLog: log } = latest.current;
@@ -10041,6 +10514,10 @@ export default function App({ account }: { account: Account }) {
     const champion = current.find((candidate) => candidate.id === championId);
     const def = itemDef(item);
     if (count <= 0 || !champion || !def || !itemUsable(def, champion)) return;
+    if (isTrinket(def)) {
+      equipTrinket(def, champion);
+      return;
+    }
     const after = applyItem(def, champion);
     logJournal({
       kind: "use",
@@ -10272,6 +10749,8 @@ export default function App({ account }: { account: Account }) {
 
   const totalChampions = inventory.reduce((total, item) => total + item.quantity, 0);
   const playableTeam = playableIds(inventory);
+  const trinketChampion = inventory.find((champion) => champion.id === trinketOf);
+  const wornTrinket = trinketChampion?.trinket ? itemDef(trinketChampion.trinket) : undefined;
   const saveLabel =
     saveStatus === "error"
       ? "Sauvegarde en échec, nouvel essai automatique"
@@ -10776,6 +11255,7 @@ export default function App({ account }: { account: Account }) {
           onRemoveFromTeam={removeChampion}
           lastChance={run.started && Boolean(runLog.current.lastChance) && !inventory.length}
           onLastChanceLost={endRunAfterLastChance}
+          onTrinketMiss={loseToTrinket}
           shinyBoost={run.started ? activeShinyBoost(runLog) : 0}
           onLog={(entry) => logJournal(entry)}
         />
@@ -10783,6 +11263,7 @@ export default function App({ account }: { account: Account }) {
         <MatchHistory
           key={historyVersion}
           catalog={championCatalog}
+          team={run.started ? inventory : []}
           onFillWheel={fillWheelFromHistory}
         />
       ) : page === "lodex" ? (
@@ -10970,6 +11451,22 @@ export default function App({ account }: { account: Account }) {
                     }}
                   />
                   {champion.quantity > 1 && <span className="quantity">×{champion.quantity}</span>}
+                  {champion.trinket && itemDef(champion.trinket) ? (
+                    <TrinketBadge
+                      champion={champion}
+                      item={itemDef(champion.trinket)!}
+                      onOpen={() => setTrinketOf(champion.id)}
+                    />
+                  ) : (
+                    SHOW_ITEMS && (
+                      <span
+                        className="trinket-badge empty"
+                        role="img"
+                        aria-label="Emplacement de trinket vide"
+                        title="Emplacement de trinket vide : glisse ici un trinket du sac d'objets"
+                      />
+                    )
+                  )}
                   <button
                     className="delete-champion"
                     onClick={() => removeChampion(champion.id)}
@@ -11021,6 +11518,15 @@ export default function App({ account }: { account: Account }) {
           teamFull={totalChampions >= MAX_INVENTORY_SIZE}
           onDraw={drawStreakReward}
           onClose={() => setRewardOpen(false)}
+        />
+      )}
+
+      {trinketChampion && wornTrinket && (
+        <TrinketDialog
+          champion={trinketChampion}
+          item={wornTrinket}
+          onDestroy={() => destroyTrinket(trinketChampion, wornTrinket)}
+          onClose={() => setTrinketOf(null)}
         />
       )}
 

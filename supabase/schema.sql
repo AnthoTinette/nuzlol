@@ -135,7 +135,7 @@ on conflict (key) do nothing;
 -- l'application. Une ligne invalide est ignorée (avertissement dans la console) ; si la table est
 -- vide ou illisible, le catalogue par défaut du code (src/items.ts) est utilisé.
 --   id          : identifiant stable, gardé dans le sac des joueurs : ne pas le renommer.
---   effect      : 'fatigue', 'boredom', 'capture', 'pick', 'shiny', 'bribe', 'repel' ou 'loot' (un autre effet
+--   effect      : 'fatigue', 'boredom', 'capture', 'pick', 'shiny', 'bribe', 'repel', 'loot' ou 'trinket' (un autre effet
 --                 demande d'être codé dans src/items.ts). 'capture' : ball, activée pour la prochaine partie.
 --                 'pick' : ball au choix, activée pour la prochaine partie : pas de roue, le joueur
 --                 choisit le champion à capturer (amount ignoré).
@@ -145,6 +145,9 @@ on conflict (key) do nothing;
 --                 retiré de sa roue avant le premier lancer (amount ignoré).
 --                 'loot' : aspirateur activé pour les 3 prochaines parties : chance de trouver un
 --                 objet portée à amount % (1 à 100), victoire ou défaite ; vide (null) : objet assuré.
+--                 'trinket' : se pose sur un champion. Son bonus, son malus et son texte sont codés
+--                 dans src/items.ts (TRINKET_POWERS) selon l'id ; amount et description ignorés.
+--                 Un trinket sans ligne ici reste en jeu : mettre enabled à false pour le retirer.
 --   amount      : quantité retirée de la jauge (entier, 1 à 30) ; vide (null) : remet la jauge à 0.
 --                 Un champion épuisé n'est rétabli que si sa fatigue retombe à 0.
 --                 Ball : % de capture ajouté à la roue de la partie (1 à 100) ; vide (null) : 100 %.
@@ -177,7 +180,7 @@ create table if not exists public.game_items (
 -- Contraintes refaites à part pour mettre à jour une table déjà créée (ajout des balls).
 alter table public.game_items drop constraint if exists game_items_effect_check;
 alter table public.game_items add constraint game_items_effect_check
-  check (effect in ('fatigue', 'boredom', 'capture', 'pick', 'shiny', 'bribe', 'repel', 'loot'));
+  check (effect in ('fatigue', 'boredom', 'capture', 'pick', 'shiny', 'bribe', 'repel', 'loot', 'trinket'));
 alter table public.game_items drop constraint if exists game_items_amount_check;
 alter table public.game_items add constraint game_items_amount_check
   check (amount between 1 and case when effect in ('capture', 'pick', 'shiny', 'bribe', 'repel', 'loot') then 100 else 30 end);
@@ -217,6 +220,18 @@ insert into public.game_items (id, name, icon, description, effect, amount, weig
   ('ballsac',            'Ball Sac',              '👝', 'Prochaine partie : pas de roue, tu choisis toi-même le champion à capturer parmi ceux de la roue.', 'pick', null, 1, 10),
   ('praynspray',         'Spray n'' Pray',       '🌶️', 'Prochaine partie : avant de lancer la roue, repousse un champion. Ses chances sont partagées entre les champions restants.', 'repel', null, 8, 11),
   ('dyson',              'Dyson',                 '🧹', 'Aspire les objets : 50 % de chance d''en trouver un après chacune de tes 3 prochaines parties, victoire ou défaite.', 'loot', 50, 4, 12)
+on conflict (id) do nothing;
+
+-- Trinkets de départ (n'écrase pas une ligne déjà modifiée).
+insert into public.game_items (id, name, icon, description, effect, amount, weight, rarity, price, sort) values
+  ('hunterpact',    'Pacte du chasseur', '🏹', 'Bonus : +2 % de capture par kill. Malus : perdu si la roue tombe sur « Dans le cul ».', 'trinket', null, 5, 'epic',      90,  20),
+  ('steelheart',    'Cœur d''acier',     '🛡️', 'Bonus : fatigue maximale +3. Malus : ennui maximal −2.',                              'trinket', null, 6, 'rare',      60,  21),
+  ('greedcoin',     'Pièce d''avarice',  '👑', 'Bonus : moula doublée. Malus : 5 points de moins par victoire.',                       'trinket', null, 6, 'rare',      60,  22),
+  ('cursedblade',   'Lame maudite',      '🗡️', 'Bonus : 8 points de plus par victoire. Malus : 12 points perdus de plus par défaite.', 'trinket', null, 5, 'epic',      80,  23),
+  ('guardianangel', 'Ange gardien',      '👼', 'Bonus : survit à une défaite, puis se brise. Malus : fatigue maximale −2.',            'trinket', null, 1, 'legendary', 200, 24),
+  ('luckyclover',   'Trèfle capricieux', '🍀', 'Bonus : +15 % de chance d''objet. Malus : +1 ennui par partie jouée sans lui.',         'trinket', null, 6, 'rare',      55,  25),
+  ('prism',         'Prisme instable',   '🔮', 'Bonus : +5 % de chance shiny sur la roue. Malus : +1 fatigue par partie jouée.',        'trinket', null, 4, 'epic',      85,  26),
+  ('cushion',       'Coussin moelleux',  '🛋️', 'Bonus : ennui maximal +2. Malus : fatigue maximale −1.',                               'trinket', null, 6, 'rare',      55,  27)
 on conflict (id) do nothing;
 
 -- Raretés de départ, posées seulement sur les objets encore en « common » (valeur par défaut de

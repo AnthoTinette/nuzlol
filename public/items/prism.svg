@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Prisme instable : cristal fissuré aux reflets irisés. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="75%"><stop offset="0" stop-color="#2a2260"/><stop offset="1" stop-color="#04030c"/></radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#b08aff" stop-opacity="0.55"/><stop offset="1" stop-color="#b08aff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="0.5" stop-color="#a8d8ff"/><stop offset="1" stop-color="#4a5ac0"/></linearGradient>
+    <linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffd0f4"/><stop offset="0.5" stop-color="#e070d8"/><stop offset="1" stop-color="#6a2a9a"/></linearGradient>
+    <linearGradient id="c" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#d8fff4"/><stop offset="0.5" stop-color="#5ae0c8"/><stop offset="1" stop-color="#146a80"/></linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <circle cx="64" cy="64" r="60" fill="url(#glow)"/>
+  <path d="M64 12 L92 44 L64 116 Z" fill="url(#b)"/>
+  <path d="M64 12 L36 44 L64 116 Z" fill="url(#a)"/>
+  <path d="M36 44 L64 54 L92 44 L64 12 Z" fill="url(#c)" opacity="0.75"/>
+  <path d="M64 12 L92 44 L64 116 L36 44 Z M36 44 L64 54 L92 44 M64 54 V116" fill="none" stroke="#f0ecff" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M74 50 L70 66 L78 72 L70 88" fill="none" stroke="#1a0a30" stroke-width="2.5"/>
+  <path d="M14 66 H34" stroke="#fff" stroke-width="3"/><path d="M92 62 L116 50" stroke="#ff8a8a" stroke-width="3"/><path d="M90 70 L118 68" stroke="#ffe07a" stroke-width="3"/><path d="M86 78 L114 86" stroke="#7ad8ff" stroke-width="3"/>
+</svg>

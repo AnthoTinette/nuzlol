@@ -975,6 +975,21 @@ main {
   display: none;
 }
 
+/* Trinket glissé jusqu'aux cartes de l'équipe : le sac ne doit pas le couper. */
+.item-bag-inner:has(li.dragging) {
+  overflow: visible;
+}
+
+.inventory-item[data-drop-target] .champion-card {
+  outline: 3px solid #5fd0a6;
+  outline-offset: 3px;
+}
+
+.inventory-item[data-drop-target] .trinket-badge {
+  border-color: #5fd0a6;
+  transform: scale(1.15);
+}
+
 .item-bag-group li.dragging {
   will-change: transform;
 }
@@ -1073,6 +1088,89 @@ main {
 
 .item-tile.loot {
   --item-accent: #a46ef5;
+}
+
+/* Trinkets : rangée du bas du sac, bonus en vert, malus en rouge. */
+.item-bag-group.trinkets {
+  grid-column: 1 / -1;
+}
+
+.item-tile.trinket {
+  --item-accent: #2fa37c;
+}
+
+.trinket-text {
+  display: grid;
+  gap: 3px;
+  margin: 4px 0;
+}
+
+.trinket-text > b {
+  font-weight: 600;
+}
+
+.trinket-text > .trinket-bonus {
+  color: light-dark(#1d7a5a, #5fd0a6);
+}
+
+.trinket-text > .trinket-malus {
+  color: var(--red);
+}
+
+.trinket-warning {
+  display: block;
+  color: var(--red);
+}
+
+.trinket-loss {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--red);
+  background: rgb(var(--ink-rgb) / 0.06);
+  font-size: 13px;
+}
+
+/* Trinket porté : sur la carte, sous les étiquettes SHINY et ÉPUISÉ. */
+.trinket-badge {
+  position: absolute;
+  z-index: 6;
+  top: 52px;
+  right: 14px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  background: #010a13;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.4);
+  cursor: pointer;
+  transition: transform 160ms ease;
+}
+
+/* Emplacement vide : simple repère, la carte se saisit toujours à cet endroit. */
+.trinket-badge.empty {
+  display: grid;
+  place-items: center;
+  border: 2px dashed rgb(255 255 255 / 0.55);
+  background: rgb(1 10 19 / 0.45);
+  box-shadow: none;
+  cursor: inherit;
+}
+
+.trinket-badge.empty::before {
+  content: "";
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgb(255 255 255 / 0.55);
+  transform: rotate(45deg);
+}
+
+.trinket-badge:not(.empty):hover {
+  transform: scale(1.08);
+}
+
+.trinket-badge:focus-visible {
+  outline: 2px solid var(--paper);
+  outline-offset: 2px;
 }
 
 .item-tile.repel {
@@ -1191,6 +1289,63 @@ main {
   box-shadow:
     inset 0 0 0 1.5px var(--rarity),
     inset 0 0 4px color-mix(in srgb, var(--rarity) 55%, transparent);
+}
+
+/* Trinkets : médaillon octogonal à bord épais de la couleur de la rareté, au lieu du carré des
+   autres objets. Le cadre lui-même n'est pas découpé, pour que son ombre suive l'octogone. */
+span.item-frame.trinket-frame {
+  --octagon: polygon(28% 0, 72% 0, 100% 28%, 100% 72%, 72% 100%, 28% 100%, 0 72%, 0 28%);
+  isolation: isolate;
+  box-shadow: none;
+  filter: drop-shadow(0 2px 4px rgb(0 0 0 / 0.45));
+}
+
+/* Bord métallique (::before), puis filet sombre (::after), sous l'image réduite. */
+.item-frame.trinket-frame::before,
+.item-frame.trinket-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  box-shadow: none;
+  clip-path: var(--octagon);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--rarity) 35%, #fff),
+    var(--rarity) 45%,
+    color-mix(in srgb, var(--rarity) 55%, #000)
+  );
+  pointer-events: none;
+}
+
+.item-frame.trinket-frame::after {
+  inset: 8%;
+  z-index: -1;
+  background: #010a13;
+}
+
+.trinket-frame .item-img {
+  clip-path: var(--octagon);
+  transform: scale(0.78);
+}
+
+/* La case du sac et le badge de la carte s'effacent : seul l'octogone se voit. */
+.item-tile.trinket,
+.item-bag-group li.dragging .item-tile.trinket {
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+}
+
+.trinket-badge:not(.empty) {
+  background: none;
+  box-shadow: none;
+}
+
+.item-tile.trinket:hover .trinket-frame,
+.item-tile.trinket:focus-visible .trinket-frame,
+.item-tile.trinket.selected .trinket-frame {
+  filter: brightness(1.15) drop-shadow(0 0 7px var(--rarity));
 }
 
 /* Nom de la rareté dans la bulle d'un objet. */
@@ -5851,6 +6006,11 @@ body.wheel-result-open #root {
 .drop-loot .drop-art {
   border-color: #a46ef5;
   box-shadow: 0 0 14px rgb(164 110 245 / 0.5);
+}
+
+.drop-trinket .drop-art {
+  border-color: #2fa37c;
+  box-shadow: 0 0 14px rgb(47 163 124 / 0.5);
 }
 
 .drop-repel .drop-art {

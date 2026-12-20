@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Pacte du chasseur : arc et flèche, œil rouge. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="75%"><stop offset="0" stop-color="#4a1512"/><stop offset="1" stop-color="#080303"/></radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%"><stop offset="0" stop-color="#ff4a2a" stop-opacity="0.55"/><stop offset="1" stop-color="#ff4a2a" stop-opacity="0"/></radialGradient>
+    <linearGradient id="a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff0b0"/><stop offset="0.5" stop-color="#e0a93a"/><stop offset="1" stop-color="#7a4a0c"/></linearGradient>
+    <linearGradient id="b" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f2f7fb"/><stop offset="0.5" stop-color="#8fa3b5"/><stop offset="1" stop-color="#33414e"/></linearGradient>
+    <linearGradient id="c" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9a7a"/><stop offset="0.5" stop-color="#c81f1a"/><stop offset="1" stop-color="#4a0808"/></linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#bg)"/>
+  <circle cx="64" cy="64" r="60" fill="url(#glow)"/>
+  <path d="M40 22 Q104 64 40 106" fill="none" stroke="url(#a)" stroke-width="8" stroke-linecap="round"/>
+  <path d="M40 22 L28 64 L40 106" fill="none" stroke="#f3e3c4" stroke-width="2"/>
+  <path d="M28 64 H98" stroke="#8a5a30" stroke-width="5"/>
+  <path d="M112 64 L92 53 L97 64 L92 75 Z" fill="url(#b)" stroke="#1a2026" stroke-width="1.5"/>
+  <path d="M28 64 L16 55 H30 L38 64 L30 73 H16 Z" fill="url(#c)"/>
+  <circle cx="71" cy="64" r="10" fill="url(#c)" stroke="url(#a)" stroke-width="3"/>
+  <path d="M71 57 V71" stroke="#120202" stroke-width="3" stroke-linecap="round"/>
+</svg>
