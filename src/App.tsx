@@ -210,6 +210,11 @@ function stableRandom(text: string) {
   return (hash >>> 0) / 2 ** 32;
 }
 
+// Graine du tirage d'objet d'une partie, propre au joueur : l'identifiant de la partie est le même
+// pour les 10 joueurs, on y ajoute donc le champion joué (unique dans une partie).
+const dropSeed = (matchId: string, championName: string) =>
+  `${matchId}:${championName.trim().toLowerCase()}`;
+
 // Objet trouvé après une partie (un au plus) : toujours sur une victoire MVP ou ACE, sinon
 // ITEM_DROP_PERCENT par victoire et DEFEAT_ITEM_DROP_PERCENT par défaite. `boost` : chance
 // minimale (en %) donnée par un aspirateur actif (Dyson), victoire ou défaite. `bonus` : points de
@@ -218,10 +223,11 @@ function itemDropOf(match: MatchSummary, boost = 0, bonus = 0): string | null {
   const guaranteed = match.win && Boolean(match.rating?.badge);
   const chance =
     Math.max(match.win ? ITEM_DROP_PERCENT : DEFEAT_ITEM_DROP_PERCENT, boost) + bonus;
-  if (!guaranteed && stableRandom(`${match.id}:drop`) * 100 >= chance) return null;
+  const seed = dropSeed(match.id, match.championName);
+  if (!guaranteed && stableRandom(`${seed}:drop`) * 100 >= chance) return null;
   const total = ITEMS.reduce((sum, item) => sum + item.weight, 0);
   if (total <= 0) return null;
-  let roll = stableRandom(`${match.id}:item`) * total;
+  let roll = stableRandom(`${seed}:item`) * total;
   for (const item of ITEMS) {
     roll -= item.weight;
     if (roll < 0) return item.id;
@@ -9240,7 +9246,7 @@ export default function App({ account }: { account: Account }) {
     if (win) {
       for (let attempt = 0; attempt < 1000; attempt += 1) {
         const candidate = `DEV_SIM_${Date.now()}_${attempt}`;
-        if (stableRandom(`${candidate}:drop`) * 100 < ITEM_DROP_PERCENT) {
+        if (stableRandom(`${dropSeed(candidate, player.id)}:drop`) * 100 < ITEM_DROP_PERCENT) {
           id = candidate;
           break;
         }
