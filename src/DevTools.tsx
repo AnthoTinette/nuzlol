@@ -101,7 +101,7 @@ function buildSeed(catalog: Champion[], now: number): Record<string, unknown> {
       winStreak: 2, // une victoire de plus déclenche le tirage de récompense
       streakReward: false,
       // sac d'objets de la run
-      items: { potion: 2, remedy: 1, tibbers: 1, elixir: 1, superball: 1, masterball: 1, overmegabrokenball: 1, shinypotion: 1, mvp: 1, ballsac: 1, praynspray: 1, dyson: 1, hunterpact: 1, steelheart: 1, cushion: 1, greedcoin: 1, cursedblade: 1, guardianangel: 1, luckyclover: 1, prism: 1 },
+      items: { potion: 2, remedy: 1, tibbers: 1, elixir: 1, superball: 1, masterball: 1, overmegabrokenball: 1, shinypotion: 1, mvp: 1, ballsac: 1, praynspray: 1, dyson: 1, hunterpact: 1, steelheart: 1, cushion: 1, scapehen: 1, greedcoin: 1, cursedblade: 1, guardianangel: 1, luckyclover: 1, prism: 1 },
       // moula et marchand présent, pour tester la boutique
       moula: 320,
       merchantGames: 0,

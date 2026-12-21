@@ -29,6 +29,9 @@ import { supabase } from "./supabase";
 //   bribe   : pot-de-vin. S'active pour la prochaine partie et ajoute `amount` points (sur 100) à
 //             la note de fin de partie du joueur, pour tenter de voler le MVP ou l'ACE (null :
 //             MVP ou ACE assuré). Consommé par la prochaine partie synchronisée.
+//   sacrifice : rien à activer. Tant que l'objet est dans le sac, une défaite qui ferait perdre le
+//             champion joué propose d'en sacrifier un autre à sa place (`amount` ignoré). Consommé
+//             seulement si le joueur accepte.
 //   trinket : se pose sur un champion (un seul par champion), avec toujours un bonus et un malus.
 //             Son pouvoir est codé dans TRINKET_POWERS, selon l'identifiant (`amount` ignoré).
 export type ItemEffect =
@@ -40,6 +43,7 @@ export type ItemEffect =
   | "bribe"
   | "repel"
   | "loot"
+  | "sacrifice"
   | "trinket";
 const EFFECTS: ItemEffect[] = [
   "fatigue",
@@ -50,6 +54,7 @@ const EFFECTS: ItemEffect[] = [
   "bribe",
   "repel",
   "loot",
+  "sacrifice",
   "trinket",
 ];
 
@@ -182,6 +187,20 @@ const TRINKETS: ItemDef[] = [
   trinket("luckyclover", "Trèfle capricieux", "🍀", "rare", 6, 55),
   trinket("prism", "Prisme instable", "🔮", "epic", 4, 85),
 ];
+
+// Objet de sacrifice : à part du reste, car il reste en jeu même sans ligne dans Supabase.
+const SCAPEHEN: ItemDef = {
+  id: "scapehen",
+  name: "La Poule émissaire",
+  icon: "🐔",
+  description:
+    "Courage, sacrifions les autres ! En cas de défaite, choisis un autre champion de l'équipe à perdre à la place de celui qui a joué.",
+  effect: "sacrifice",
+  amount: null,
+  weight: 1,
+  rarity: "legendary",
+  price: 220,
+};
 
 export let ITEMS: ItemDef[] = [
   {
@@ -320,6 +339,7 @@ export let ITEMS: ItemDef[] = [
     rarity: "epic",
     price: 70,
   },
+  SCAPEHEN,
   ...TRINKETS,
 ];
 
@@ -366,13 +386,16 @@ export const lootPercent = (item: ItemDef) => item.amount ?? 100;
 // Répulsif (Spray n' Pray) : s'active pour la prochaine partie.
 export const isRepel = (item: ItemDef) => item.effect === "repel";
 
+// Objet de sacrifice (La Poule émissaire) : proposé tout seul après une défaite.
+export const isSacrifice = (item: ItemDef) => item.effect === "sacrifice";
+
 // Objet qu'on active (ball, potion shiny, pot-de-vin, répulsif) au lieu de l'utiliser sur un champion.
 export const isActivable = (item: ItemDef) =>
   isBall(item) || isShinyPotion(item) || isBribe(item) || isRepel(item) || isLoot(item);
 
 // L'objet a-t-il un effet sur ce champion ? (Jamais pour un objet à activer.)
 export function itemUsable(item: ItemDef, champion: Gauges) {
-  if (isActivable(item)) return false;
+  if (isActivable(item) || isSacrifice(item)) return false;
   if (isTrinket(item)) return champion.trinket !== item.id;
   return item.effect === "fatigue"
     ? champion.overexposure > 0 || Boolean(champion.exhausted)
@@ -380,7 +403,7 @@ export function itemUsable(item: ItemDef, champion: Gauges) {
 }
 
 export function applyItem<T extends Gauges>(item: ItemDef, champion: T): T {
-  if (isActivable(item) || isTrinket(item)) return champion;
+  if (isActivable(item) || isSacrifice(item) || isTrinket(item)) return champion;
   const lower = (value: number) => (item.amount === null ? 0 : Math.max(value - item.amount, 0));
   if (item.effect === "boredom") return { ...champion, boredom: lower(champion.boredom) };
   const overexposure = lower(champion.overexposure);
@@ -466,9 +489,10 @@ export async function loadGameItems(): Promise<void> {
       if (typeof parsed === "string") console.warn(`Objet ${row.id} ignoré : ${parsed}.`);
       else items.push(parsed);
     }
-    // Un trinket sans ligne dans la table reste en jeu (une ligne enabled = false le retire).
+    // Un trinket ou La Poule émissaire sans ligne dans la table reste en jeu (une ligne
+    // enabled = false le retire).
     const listed = new Set(((data ?? []) as unknown as Row[]).map((row) => row.id));
-    if (items.length) ITEMS = [...items, ...TRINKETS.filter((item) => !listed.has(item.id))];
+    if (items.length) ITEMS = [...items, ...[SCAPEHEN, ...TRINKETS].filter((item) => !listed.has(item.id))];
     else if (data?.length) ITEMS = []; // tous désactivés : plus aucun objet ne tombe
   } catch (error) {
     console.warn("Objets du jeu indisponibles, catalogue par défaut utilisé.", error);

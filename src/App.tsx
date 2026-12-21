@@ -13,6 +13,7 @@ import {
   isBribe,
   isPickBall,
   isRepel,
+  isSacrifice,
   isLoot,
   lootPercent,
   LOOT_GAMES,
@@ -4013,7 +4014,9 @@ function reconstructCurve(
     } else {
       delta -= LOSS_POINTS;
     }
-    const defeated = !match.win && played ? [played] : [];
+    // Un autre champion a été sacrifié à sa place : le champion joué est resté.
+    const spared = leaving.some((member) => member.reason === "sacrificed");
+    const defeated = !match.win && played && !spared ? [played] : [];
     const out = [...new Set([...defeated, ...leaving])];
     for (const member of out) delta -= valueOf(member);
     if (match.win && !substitute) {
@@ -4436,7 +4439,7 @@ type LostChampion = Champion & {
   level?: number;
   games?: number;
   wins?: number;
-  reason?: "removed" | "fled" | "defeat" | "overexposed" | "exhausted" | "trinket";
+  reason?: "removed" | "fled" | "defeat" | "overexposed" | "exhausted" | "trinket" | "sacrificed";
   penalty?: number; // points perdus avec ce champion
   addedAt?: number; // arrivée dans l'équipe ; absent des pertes plus anciennes (timeline du dashboard)
   shiny?: boolean;
@@ -4446,7 +4449,7 @@ type LostChampion = Champion & {
 function toLost(
   champion: InventoryChampion,
   lostAt: number,
-  reason: "removed" | "fled" | "defeat" | "overexposed" | "exhausted" | "trinket",
+  reason: "removed" | "fled" | "defeat" | "overexposed" | "exhausted" | "trinket" | "sacrificed",
 ): LostChampion {
   return {
     id: champion.id,
@@ -4703,6 +4706,7 @@ function LostList({ lost, finished }: { lost: LostChampion[]; finished: boolean 
             {champion.reason === "exhausted" ? "Mort d'épuisement · " : ""}
             {champion.reason === "trinket" ? "Perdu par son trinket · " : ""}
             {champion.reason === "defeat" ? "Défaite · " : ""}
+            {champion.reason === "sacrificed" ? "Sacrifié · " : ""}
             {finished && index === lost.length - 1 ? "Dernier champion · " : ""}
             {formatDateTime(champion.lostAt)}
           </em>
@@ -4927,6 +4931,7 @@ const lossReasonLabel: Record<string, string> = {
   exhausted: "Mort d'épuisement",
   removed: "Retiré de l'équipe",
   trinket: "Perdu par son trinket",
+  sacrificed: "Sacrifié à la place d'un autre",
 };
 
 function buildTimeline(current: CurrentRun, inventory: InventoryChampion[]): TimelineEvent[] {
@@ -6742,7 +6747,18 @@ function loadLastSync(): number | null {
 type FledChampion = {
   champion: InventoryChampion;
   at: number;
-  reason: "fled" | "defeat" | "overexposed" | "exhausted";
+  reason: "fled" | "defeat" | "overexposed" | "exhausted" | "sacrificed";
+  insteadOf?: string; // sacrifié : nom du champion sauvé
+};
+
+// Objet de sacrifice du sac (La Poule émissaire) pendant une synchro : `left` exemplaires, et le
+// choix du joueur pour chaque défaite (champion sacrifié, null : refus).
+type SacrificePlan = { item: string; left: number; choices: Map<string, string | null> };
+// Défaite qui attend le choix du joueur.
+type SacrificeRequest = {
+  match: MatchSummary;
+  champion: InventoryChampion; // champion joué, perdu en cas de refus
+  candidates: InventoryChampion[]; // champions sacrifiables à sa place
 };
 
 type PointsBreakdown = {
@@ -6773,6 +6789,8 @@ type SyncOutcome = {
   games: SyncGame[]; // récap de chaque partie comptée, dans l'ordre
   lootUsed: number; // parties comptées avec l'aspirateur (Dyson) actif
   moula: number; // moula gagnée sur ces parties
+  sacrificesUsed: number; // objets de sacrifice consommés
+  pendingSacrifice?: SacrificeRequest; // première défaite sans choix : le résultat est provisoire
 };
 
 // Une partie comptée par la synchro, pour le récap de fin de synchro.
@@ -6809,7 +6827,10 @@ function applyMatches(
   // Aspirateur actif (Dyson) : chance d'objet `percent` pour les `left` prochaines parties
   // comptées, jouées après son activation.
   loot?: { at: number; left: number; percent: number; item?: string },
+  sacrifice?: SacrificePlan,
 ): SyncOutcome {
+  let sacrificesUsed = 0;
+  let pendingSacrifice: SacrificeRequest | undefined;
   let lootUsed = 0;
   let moula = 0;
   let { winStreak, streakReward } = streakBefore;
@@ -6943,11 +6964,35 @@ function applyMatches(
       delete played[0].trinket;
       delete played[0].trinketAt;
     }
-    const defeated = match.win || trinketBroken ? [] : played;
     const leaving = team.filter((champion) => champion.boredom >= maxBoredomOf(champion));
-    const removed = [...defeated, ...leaving];
+    // La Poule émissaire : un autre champion, présent pour cette partie et qui ne part pas déjà
+    // de lui-même, peut être sacrifié à la place du champion joué.
+    let sacrificed: InventoryChampion | undefined;
+    if (!match.win && !trinketBroken && played[0] && sacrifice && sacrificesUsed < sacrifice.left) {
+      const candidates = eligible.filter(
+        (champion) => champion !== played[0] && !leaving.includes(champion),
+      );
+      const choice = sacrifice.choices.get(match.id);
+      if (choice) sacrificed = candidates.find((champion) => champion.id === choice);
+      else if (choice === undefined && candidates.length && !pendingSacrifice)
+        pendingSacrifice = {
+          match,
+          champion: { ...played[0] },
+          candidates: candidates.map((champion) => ({ ...champion })),
+        };
+      if (sacrificed) sacrificesUsed += 1;
+    }
+    const defeated = match.win || trinketBroken || sacrificed ? [] : played;
+    const removed = [...defeated, ...(sacrificed ? [sacrificed] : []), ...leaving];
     if (removed.length) {
       defeated.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "defeat" }));
+      if (sacrificed)
+        fled.push({
+          champion: sacrificed,
+          at: match.playedAt,
+          reason: "sacrificed",
+          insteadOf: displayName(played[0]),
+        });
       leaving.forEach((champion) => fled.push({ champion, at: match.playedAt, reason: "fled" }));
       // Chaque champion qui sort coûte toute sa valeur, quelle que soit la raison.
       removed.forEach((champion) => {
@@ -6982,7 +7027,14 @@ function applyMatches(
       drop: drops.find((found) => found.matchId === match.id)?.item,
       moula: earned,
       ...(trinketBroken ? { trinketBroken } : {}),
-      ...(boosted && loot?.item ? { used: [loot.item] } : {}),
+      ...((boosted && loot?.item) || sacrificed
+        ? {
+            used: [
+              ...(boosted && loot?.item ? [loot.item] : []),
+              ...(sacrificed ? [sacrifice!.item] : []),
+            ],
+          }
+        : {}),
     });
     if (!team.length) break;
   }
@@ -7011,6 +7063,8 @@ function applyMatches(
     games,
     lootUsed,
     moula,
+    sacrificesUsed,
+    pendingSacrifice,
   };
 }
 
@@ -7028,7 +7082,7 @@ function buildSyncReport(
 ): SyncReport {
   const lines: SyncReport["lines"] = [];
 
-  outcome.fled.forEach(({ champion, reason }) =>
+  outcome.fled.forEach(({ champion, reason, insteadOf }) =>
     lines.push({
       kind: "fled",
       text:
@@ -7038,6 +7092,8 @@ function buildSyncReport(
             ? `${displayName(champion)} a dépassé ${maxFatigueOf(champion)} de fatigue : supprimé.`
             : reason === "exhausted"
               ? `${displayName(champion)} a été joué alors qu'il était épuisé : mort d'épuisement.`
+              : reason === "sacrificed"
+              ? `${displayName(champion)} est sacrifié à la place de ${insteadOf}, qui reste dans l'équipe.`
               : `Votre champion ${displayName(champion)} s'est enfui car il s'est senti délaissé.`,
     }),
   );
@@ -7166,6 +7222,7 @@ const ITEM_IMAGES = new Set([
   "ballsac",
   "praynspray",
   "dyson",
+  "scapehen",
   ...Object.keys(TRINKET_POWERS),
 ]);
 
@@ -7196,7 +7253,9 @@ const itemKind = (item: ItemDef) =>
           ? "repel"
           : isLoot(item)
             ? "loot"
-            : "potion";
+            : isSacrifice(item)
+              ? "sacrifice"
+              : "potion";
 
 // Effet d'un objet à activer, pour l'annonce d'activation et le bandeau « actif ».
 const activeEffect = (item: ItemDef) =>
@@ -7214,7 +7273,9 @@ const activeEffect = (item: ItemDef) =>
 
 // Effet d'un objet activé sur la partie qui l'a consommé (récap de fin de partie).
 const usedEffect = (item: ItemDef) =>
-  isLoot(item)
+  isSacrifice(item)
+    ? "un autre champion sacrifié à la place de celui qui a joué"
+    : isLoot(item)
     ? `${lootPercent(item)} % de chance de trouver un objet`
     : isRepel(item)
       ? "un champion à repousser de la roue"
@@ -7629,7 +7690,7 @@ function ItemBagPanel({
     champion?: InventoryChampion;
   } | null>(null);
 
-  // Deux parties : les balls (capture, prochaine partie), puis les potions (champions, shiny).
+  // Trois parties : les balls, les potions (et autres objets à usage unique), puis les trinkets.
   const groups = [
     {
       key: "balls",
@@ -7660,6 +7721,8 @@ function ItemBagPanel({
   // du champion. Au doigt, sans survol, un premier appui montre la bulle et le second agit.
   function renderItem(item: ItemDef) {
     const activable = isActivable(item);
+    // Rien à faire depuis le sac : l'objet se propose tout seul après une défaite.
+    const passive = isSacrifice(item);
     const taken = isBall(item)
       ? activeBall
       : isBribe(item)
@@ -7671,7 +7734,9 @@ function ItemBagPanel({
             : activeShiny;
     const usable = activable ? !taken : team.some((champion) => itemUsable(item, champion));
     const tipId = `${bodyId}-${item.id}`;
-    const action = !usable
+    const action = passive
+      ? "Garde-la au chaud : elle se propose toute seule après une défaite"
+      : !usable
       ? activable
         ? isBall(item)
           ? "Une ball est déjà active pour la prochaine partie"
@@ -7703,10 +7768,10 @@ function ItemBagPanel({
       >
         <button
           type="button"
-          className={`item-tile ${itemKind(item)}${usable ? "" : " unusable"}${
+          className={`item-tile ${itemKind(item)}${usable || passive ? "" : " unusable"}${
             selected === item.id ? " selected" : ""
           }`}
-          aria-disabled={!usable}
+          aria-disabled={!usable && !passive}
           aria-describedby={tipId}
           aria-label={`${item.name}, ${items[item.id]} en stock`}
           onPointerDown={(event) => (lastPointer.current = event.pointerType)}
@@ -8472,6 +8537,10 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                 ? plural
                   ? "Des champions sont fatigués"
                   : "Un champion est fatigué"
+                : fled.every((item) => item.reason === "sacrificed")
+                  ? plural
+                    ? "Des champions ont été sacrifiés"
+                    : "Un champion a été sacrifié"
                 : fled.every((item) => item.reason === "exhausted")
                   ? plural
                     ? "Des champions sont morts d'épuisement"
@@ -8479,7 +8548,7 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                   : "Des champions ont quitté l'équipe"}
         </h2>
         <ul className="fled-list">
-          {fled.map(({ champion, reason }) => (
+          {fled.map(({ champion, reason, insteadOf }) => (
             <li key={champion.id}>
               <img src={imageUrl(champion.id)} alt="" />
               <div>
@@ -8491,6 +8560,8 @@ function FledDialog({ fled, onClose }: { fled: FledChampion[]; onClose: () => vo
                       ? `Fatigue au-delà de ${maxFatigueOf(champion)} : votre champion est supprimé.`
                       : reason === "exhausted"
                         ? "Joué alors qu'il était épuisé : votre champion est mort d'épuisement."
+                        : reason === "sacrificed"
+                        ? `Sacrifié à la place de ${insteadOf}, qui reste dans l'équipe.`
                         : "Votre champion s'est enfui car il s'est senti délaissé."}
                 </p>
                 <em>
@@ -8517,7 +8588,81 @@ const DEPARTED_LABEL: Record<FledChampion["reason"], string> = {
   fled: "s'est enfui (ennui)",
   overexposed: "trop fatigué",
   exhausted: "mort d'épuisement",
+  sacrificed: "sacrifié à la place du champion joué",
 };
+
+// La Poule émissaire : après une défaite, choisir qui part à la place du champion joué. Pas de
+// fermeture au clavier ni en cliquant à côté : refuser fait perdre le champion pour de bon.
+function SacrificeDialog({
+  item,
+  request,
+  onChoose,
+}: {
+  item: ItemDef;
+  request: SacrificeRequest;
+  onChoose: (championId: string | null) => void;
+}) {
+  const [picked, setPicked] = useState<string | null>(null);
+  const { champion, candidates } = request;
+  const victim = candidates.find((candidate) => candidate.id === picked);
+  const cost = (target: InventoryChampion) =>
+    `Niv. ${levelOf(target)}${penaltyOf(target) > 0 ? ` · ${signed(-penaltyOf(target))} pts` : ""}`;
+  const trinketText = (target: InventoryChampion) => {
+    const worn = target.trinket ? itemDef(target.trinket) : undefined;
+    return worn ? ` · porte ${worn.name}` : "";
+  };
+
+  return (
+    <div className="modal-backdrop">
+      <div
+        className="modal item-modal sacrifice-modal"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="sacrifice-title"
+        aria-describedby="sacrifice-text"
+      >
+        <div className="item-confirm-art">
+          <ItemIcon item={item} size={88} />
+        </div>
+        <h2 id="sacrifice-title">Qui sacrifier à la place de {displayName(champion)} ?</h2>
+        <p id="sacrifice-text">
+          Défaite avec <strong>{displayName(champion)}</strong> ({cost(champion)}
+          {trinketText(champion)}). {item.name} peut faire porter le chapeau à un autre champion : il
+          quitte l'équipe avec son trinket, et ses points de niveaux sont perdus.
+        </p>
+        <ul className="item-targets">
+          {candidates.map((candidate) => (
+            <li key={candidate.id}>
+              <button
+                type="button"
+                aria-pressed={picked === candidate.id}
+                onClick={() => setPicked(candidate.id)}
+              >
+                <img src={imageUrl(candidate.id)} alt="" />
+                <span>
+                  <strong>{displayName(candidate)}</strong>
+                  <small>
+                    {cost(candidate)}
+                    {candidate.exhausted ? " · Épuisé" : ""}
+                    {trinketText(candidate)}
+                  </small>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <div className="item-confirm-buttons">
+          <button className="primary-button" disabled={!victim} onClick={() => onChoose(picked)}>
+            {victim ? `Sacrifier ${displayName(victim)}` : "Choisis un champion"}
+          </button>
+          <button className="secondary-button" onClick={() => onChoose(null)}>
+            Perdre {displayName(champion)} et garder l'objet
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function SyncRecapDialog({
   outcome,
@@ -9344,11 +9489,17 @@ export default function App({ account }: { account: Account }) {
         drops: [],
         games,
         lootUsed: 0,
+        sacrificesUsed: 0,
         moula: games.reduce((sum, game) => sum + game.moula, 0),
       },
       scoreAfter: latest.current.runLog.current.points ?? 0,
     });
   }
+  // Défaite en attente d'un choix (La Poule émissaire) : la synchro attend la réponse.
+  const [sacrificeAsk, setSacrificeAsk] = useState<
+    | { item: ItemDef; request: SacrificeRequest; resolve: (championId: string | null) => void }
+    | null
+  >(null);
   // Popup du tirage gagné par une série de victoires.
   const [rewardOpen, setRewardOpen] = useState(false);
   const [merchantOpen, setMerchantOpen] = useState(false);
@@ -10050,6 +10201,40 @@ export default function App({ account }: { account: Account }) {
     }
   }
 
+  // La Poule émissaire : pour chaque défaite de cette synchro, demande qui sacrifier à la place du
+  // champion joué, tant qu'il en reste dans le sac. Rien n'est appliqué à l'équipe ici.
+  async function askSacrifices(data: HistoryResult): Promise<SacrificePlan | undefined> {
+    const { inventory: team, run: currentRun, runLog: log } = latest.current;
+    const stock = log.current.items ?? {};
+    const def = ITEMS.find((item) => isSacrifice(item) && (stock[item.id] ?? 0) > 0);
+    if (!SHOW_ITEMS || !def || !currentRun.started || !team.length) return undefined;
+    const plan: SacrificePlan = { item: def.id, left: stock[def.id], choices: new Map() };
+    // La partie du remplaçant en cours n'est enregistrée comme telle que par la mise à jour de la
+    // roue, plus tard : on la compte déjà, car elle fait s'ennuyer l'équipe.
+    const substitutes = new Set(loadSubstituteMatches());
+    const substitute = loadSubstitute();
+    const substituteMatch = data.matches
+      .filter(
+        (match) =>
+          substitute &&
+          !match.remake &&
+          match.playedAt > substitute.drawnAt &&
+          normalize(match.championName) === normalize(substitute.championId),
+      )
+      .sort((first, second) => first.playedAt - second.playedAt)[0];
+    if (substituteMatch) substitutes.add(substituteMatch.id);
+    for (;;) {
+      const request = applyMatches(team, data, substitutes, undefined, undefined, plan)
+        .pendingSacrifice;
+      if (!request) return plan;
+      const choice = await new Promise<string | null>((resolve) =>
+        setSacrificeAsk({ item: def, request, resolve }),
+      );
+      setSacrificeAsk(null);
+      plan.choices.set(request.match.id, choice);
+    }
+  }
+
   // Bouton « Synchroniser » de la barre du haut : récupère les dernières parties, met à jour
   // l'historique, la roue et, si une run est en cours, niveaux, ennui et points de l'équipe.
   // `simulated` (dev seulement) : partie fictive qui vient de se terminer, ajoutée à l'historique
@@ -10110,6 +10295,7 @@ export default function App({ account }: { account: Account }) {
       setLastSyncAt(now);
       setSyncedAccount({ riotId: account, region });
       setHistoryVersion((version) => version + 1);
+      const sacrifice = await askSacrifices(data);
       // Parties jouées avec un champion épuisé (mort d'épuisement) : calculées à l'avance pour
       // qu'elles ne remplissent pas la roue.
       const before = latest.current;
@@ -10119,7 +10305,7 @@ export default function App({ account }: { account: Account }) {
               applyMatches(before.inventory, data, new Set(loadSubstituteMatches()), {
                 winStreak: before.runLog.current.winStreak ?? 0,
                 streakReward: before.runLog.current.streakReward ?? false,
-              }).blocked.map((item) => item.id),
+              }, undefined, sacrifice).blocked.map((item) => item.id),
             )
           : new Set<string>();
       const usedByMatch = handleFetchedMatches(data.matches, excluded);
@@ -10158,7 +10344,23 @@ export default function App({ account }: { account: Account }) {
         loot && lootDef
           ? { at: loot.at, left: loot.left, percent: lootPercent(lootDef), item: loot.item }
           : undefined,
+        sacrifice,
       );
+      if (sacrifice && outcome.sacrificesUsed > 0) {
+        setRunLog((log) => ({
+          ...log,
+          current: {
+            ...log.current,
+            items: {
+              ...log.current.items,
+              [sacrifice.item]: Math.max(
+                (log.current.items?.[sacrifice.item] ?? 0) - outcome.sacrificesUsed,
+                0,
+              ),
+            },
+          },
+        }));
+      }
       // Récap : objets activés consommés par chaque partie (MVP, ball, Spray n' Pray, Dyson).
       outcome.games = outcome.games.map((game) => {
         const used = [...(usedByMatch[game.match.id] ?? []), ...(game.used ?? [])];
@@ -11505,6 +11707,14 @@ export default function App({ account }: { account: Account }) {
         </section>
       )}
 
+      {sacrificeAsk && (
+        <SacrificeDialog
+          key={sacrificeAsk.request.match.id}
+          item={sacrificeAsk.item}
+          request={sacrificeAsk.request}
+          onChoose={sacrificeAsk.resolve}
+        />
+      )}
       {fledAlert && <FledDialog fled={fledAlert} onClose={() => setFledAlert(null)} />}
       {recap && !fledAlert && (
         <SyncRecapDialog

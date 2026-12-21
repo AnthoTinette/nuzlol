@@ -1173,6 +1173,10 @@ main {
   outline-offset: 2px;
 }
 
+.item-tile.sacrifice {
+  --item-accent: #e8b13c;
+}
+
 .item-tile.repel {
   --item-accent: #ef5a2f;
 }
@@ -1555,6 +1559,17 @@ span.item-frame.trinket-frame {
 .item-targets button:hover:not(:disabled) {
   border-color: #5fa8a0;
   background: rgba(95, 168, 160, 0.12);
+}
+
+.item-targets button[aria-pressed="true"] {
+  border-color: #d9534f;
+  background: rgb(217 83 79 / 0.16);
+}
+
+.sacrifice-modal .item-targets {
+  max-height: 40vh;
+  margin-bottom: 16px;
+  overflow-y: auto;
 }
 
 .item-targets button:disabled {
@@ -6011,6 +6026,11 @@ body.wheel-result-open #root {
 .drop-trinket .drop-art {
   border-color: #2fa37c;
   box-shadow: 0 0 14px rgb(47 163 124 / 0.5);
+}
+
+.drop-sacrifice .drop-art {
+  border-color: #e8b13c;
+  box-shadow: 0 0 14px rgb(232 177 60 / 0.5);
 }
 
 .drop-repel .drop-art {
