@@ -6511,14 +6511,16 @@ body.wheel-result-open #root {
   color: #9a5b34;
 }
 
-.ranking-table .score {
+.ranking-table .score,
+.ranking-table.by-current .current {
   color: var(--red);
   font-family: "Manrope", sans-serif;
   font-size: 18px;
   font-weight: 800;
 }
 
-/* Classement par LoLdex : la colonne LoLdex prend la mise en avant du score. */
+/* Classement par score actuel ou par LoLdex : leur colonne prend la mise en avant du record. */
+.ranking-table.by-current .score,
 .ranking-table.by-dex .score {
   color: inherit;
   font-family: inherit;
@@ -6533,7 +6535,7 @@ body.wheel-result-open #root {
   font-weight: 800;
 }
 
-/* Choix du classement (Score / LoLdex), sous le titre de la page et dans la carte du dashboard. */
+/* Choix du classement (Record / Actuel / LoLdex), sous le titre de la page et dans la carte du dashboard. */
 .ranking-tabs {
   margin-top: 18px;
 }

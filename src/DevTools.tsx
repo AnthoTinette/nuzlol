@@ -270,7 +270,7 @@ export default function DevTools({
 }: {
   catalog: Champion[];
   // Simule une partie qui vient de se terminer, puis synchronise (sans appel à Riot).
-  onSimulateMatch?: (win: boolean) => void;
+  onSimulateMatch?: (win: boolean, aram?: boolean) => void;
   // Ouvre le récap de fin de game avec des parties de test (aucune donnée modifiée).
   onTestRecap?: () => void;
 }) {
@@ -363,6 +363,15 @@ export default function DevTools({
                 }}
               >
                 Simuler une défaite
+              </button>
+              <button
+                title="ARAM gagnée à l'instant : donne un objet, sans rien changer d'autre ; puis synchro"
+                onClick={() => {
+                  setOpen(false);
+                  onSimulateMatch(true, true);
+                }}
+              >
+                Simuler une ARAM gagnée
               </button>
             </>
           )}

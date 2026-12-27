@@ -847,6 +847,8 @@ function saveSubstitute(substitute: WheelSubstitute | null) {
 }
 
 const SPIN_DURATION_MS = 7000;
+// Pause sur un champion déjà dans l'équipe avant que la roue se relance toute seule.
+const OWNED_REROLL_DELAY_MS = 1800;
 
 // Une entrée de la roue est soit un champion, soit un texte libre (sans `champion`).
 // `weight` est un poids relatif : la part affichée est toujours calculée par rapport au total.
@@ -1794,6 +1796,7 @@ function WheelResultDialog({
   onReroll,
   rerollBadge,
   onClose,
+  onCancel,
 }: {
   winner: WheelWinner;
   feedback: "" | "added" | "full" | "no-run" | "owned";
@@ -1802,19 +1805,24 @@ function WheelResultDialog({
   onReroll?: () => void;
   rerollBadge?: SpinBadge;
   onClose: () => void;
+  onCancel: () => void; // renonce au champion tiré : il ne rejoint pas l'équipe
 }) {
   const miss = isMissEntry(winner);
   // Avec une relance en poche, l'ajout passe par une confirmation : il fait perdre la relance.
   const [confirmingAdd, setConfirmingAdd] = useState(false);
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
   const bonus = rerollBadge ?? "bonus";
+  // Champion tiré qui peut encore être ajouté : la popup ne se ferme qu'en l'ajoutant, en
+  // relançant ou en y renonçant (ni croix, ni Échap, ni clic à côté).
+  const locked = Boolean(winner.champion) && feedback === "";
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !locked) onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, locked]);
 
   // Floute directement la page (plus propre que backdrop-filter, qui laissait des contours nets).
   useEffect(() => {
@@ -1824,7 +1832,7 @@ function WheelResultDialog({
 
   // Rendue hors de #root, pour que la popup elle-même ne soit pas floutée.
   return createPortal(
-    <div className="modal-backdrop wheel-backdrop" onMouseDown={onClose}>
+    <div className="modal-backdrop wheel-backdrop" onMouseDown={locked ? undefined : onClose}>
       <div
         className={`modal wheel-modal${miss ? " miss" : ""}`}
         role="dialog"
@@ -1832,9 +1840,11 @@ function WheelResultDialog({
         aria-labelledby="wheel-result-title"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <button className="modal-close" onClick={onClose} aria-label="Fermer">
-          <Icon name="close" />
-        </button>
+        {!locked && (
+          <button className="modal-close" onClick={onClose} aria-label="Fermer">
+            <Icon name="close" />
+          </button>
+        )}
         <div className="eyebrow">
           <Icon name="wheel" size={16} />
           {winner.picked ? "CAPTURE AU CHOIX" : "RÉSULTAT DE LA ROUE"}
@@ -1864,7 +1874,7 @@ function WheelResultDialog({
           {winner.picked
             ? feedback === "added"
               ? "Choisi à la main grâce à la Ball Sac."
-              : "Choisi à la main grâce à la Ball Sac. Ferme pour en prendre un autre."
+              : "Choisi à la main grâce à la Ball Sac. Annule pour en prendre un autre."
             : `Chance de sortir : ${formatPercent(winner.chance)}`}
         </p>
         {winner.shiny && (
@@ -1875,7 +1885,7 @@ function WheelResultDialog({
           </p>
         )}
 
-        {onReroll && !confirmingAdd && (
+        {onReroll && !confirmingAdd && !confirmingCancel && (
           <div className="wheel-reroll-offer">
             <span className="wheel-reroll-badge">{bonus}</span>
             <p>
@@ -1888,7 +1898,7 @@ function WheelResultDialog({
             </button>
           </div>
         )}
-        {winner.champion && feedback !== "added" && !confirmingAdd && (
+        {winner.champion && feedback !== "added" && !confirmingAdd && !confirmingCancel && (
           <button
             className={onReroll ? "secondary-button" : "primary-button"}
             onClick={() => (onReroll ? setConfirmingAdd(true) : onAdd())}
@@ -1918,6 +1928,26 @@ function WheelResultDialog({
             </button>
           </div>
         )}
+        {locked && !confirmingAdd && !confirmingCancel && (
+          <button className="wheel-link" onClick={() => setConfirmingCancel(true)}>
+            Annuler
+          </button>
+        )}
+        {locked && confirmingCancel && (
+          <div className="wheel-add-confirm" role="alertdialog" aria-label="Confirmer l'annulation">
+            <p>
+              <strong>Renoncer à {winner.champion!.name} ?</strong> Il ne rejoindra pas ton équipe
+              et ce tirage sera perdu.
+            </p>
+            <button className="secondary-button" onClick={onCancel}>
+              <Icon name="close" />
+              Oui, renoncer
+            </button>
+            <button className="wheel-link" onClick={() => setConfirmingCancel(false)} autoFocus>
+              Retour
+            </button>
+          </div>
+        )}
         {feedback === "added" && <p className="wheel-hint">Ajouté à l'inventaire.</p>}
         {feedback === "full" && (
           <p className="inventory-notice">
@@ -1934,7 +1964,7 @@ function WheelResultDialog({
             Aucune run en cours. Choisis d'abord ton starter dans l'onglet Tirage.
           </p>
         )}
-        {(!winner.champion || feedback === "added") && (
+        {!locked && (
           <button className="wheel-link" onClick={onClose}>
             Fermer
           </button>
@@ -1989,7 +2019,11 @@ function ChampionWheel({
   // Point de la bande placé sous le repère au repos, et celui visé par le lancer en cours.
   const [rest, setRest] = useState<CarouselRest>({ index: 0, fraction: 0.5 });
   const [landing, setLanding] = useState<CarouselRest>({ index: 0, fraction: 0.5 });
-  const [spinning, setSpinning] = useState(false);
+  const [turning, setTurning] = useState(false);
+  // Champion déjà dans l'équipe sur lequel la roue vient de tomber : elle se relance toute seule.
+  const [ownedHit, setOwnedHit] = useState<WheelWinner | null>(null);
+  // La pause avant cette relance compte comme un lancer en cours : tout reste bloqué.
+  const spinning = turning || ownedHit !== null;
   const [winner, setWinner] = useState<WheelWinner | null>(null);
   const [feedback, setFeedback] = useState<"" | "added" | "full" | "no-run" | "owned">("");
   const pendingWinner = useRef<WheelWinner | null>(null);
@@ -2055,12 +2089,25 @@ function ChampionWheel({
   }, [manual]);
 
   useEffect(() => {
-    if (!spinning) return;
+    if (!turning) return;
     const timeout = window.setTimeout(() => {
-      setSpinning(false);
+      setTurning(false);
       // La bande revient sans animation sur la copie de repos : même image, même carte sous le repère.
       setRest(landing);
       const won = pendingWinner.current;
+      // Champion déjà dans l'équipe : relance gratuite, sauf si la roue ne contient rien d'autre.
+      if (won?.champion && spins && isOwned(won) && entries.some((entry) => !isOwned(entry))) {
+        // Le lancer est rendu dans la sauvegarde, au cas où la page est quittée avant la relance.
+        saveWheelSpins({ ...spins, used: Math.max(spins.used - 1, 0), repel: false });
+        onLog?.({
+          kind: "wheel",
+          champion: won.champion.id,
+          text: `La roue tombe sur ${won.name}, déjà dans l'équipe`,
+          detail: "Relance gratuite",
+        });
+        setOwnedHit(won);
+        return;
+      }
       if (won && !won.champion) {
         onLog?.({
           kind: "wheel",
@@ -2081,11 +2128,26 @@ function ChampionWheel({
       setResultOpen(true);
     }, SPIN_DURATION_MS + 100);
     return () => window.clearTimeout(timeout);
-  }, [spinning, landing]);
+  }, [turning, landing]);
+
+  // Laisse le temps de voir le champion déjà possédé, puis relance sans consommer de lancer.
+  useEffect(() => {
+    if (!ownedHit) return;
+    const timeout = window.setTimeout(() => {
+      if (spins) saveWheelSpins(spins);
+      setOwnedHit(null);
+      launch(true);
+    }, OWNED_REROLL_DELAY_MS);
+    return () => window.clearTimeout(timeout);
+  }, [ownedHit]);
 
   const totalWeight = entries.reduce((sum, entry) => sum + entry.weight, 0);
   const percentOf = (weight: number) => (totalWeight ? (weight / totalWeight) * 100 : 0);
   const totalIsHundred = Math.abs(totalWeight - 100) < 0.05;
+
+  function isOwned(entry: { champion?: Champion }) {
+    return Boolean(entry.champion) && team.some((champion) => champion.id === entry.champion!.id);
+  }
 
   function resetResult() {
     setWinner(null);
@@ -2221,8 +2283,18 @@ function ChampionWheel({
       saveWheelSpins(used);
       setSpins(used);
     }
+    launch();
+  }
+
+  // skipOwned : relance après un champion déjà possédé ; ceux de l'équipe ne peuvent plus sortir.
+  // Les chances sont les mêmes qu'en relançant jusqu'à tomber sur autre chose, sans l'attente.
+  function launch(skipOwned = false) {
     tickSound.unlock();
-    const index = pickWeighted(entries);
+    const index = pickWeighted(
+      skipOwned
+        ? entries.map((entry) => (isOwned(entry) ? { ...entry, weight: 0 } : entry))
+        : entries,
+    );
     const { weight, ...picked } = entries[index];
     pendingWinner.current = {
       ...picked,
@@ -2234,7 +2306,7 @@ function ChampionWheel({
     resetResult();
     // Le repère s'arrête à un endroit aléatoire de la carte gagnante (le tirage est déjà fait).
     setLanding({ index, fraction: 0.15 + Math.random() * 0.7 });
-    setSpinning(true);
+    setTurning(true);
   }
 
   // Ball Sac : le joueur prend lui-même un champion de la roue. Le shiny est tiré au premier choix
@@ -2637,11 +2709,11 @@ function ChampionWheel({
             ) : (
               <Spinner
                 entries={entries}
-                spinning={spinning}
+                spinning={turning}
                 rest={rest}
                 landing={landing}
-                winnerId={winner?.id}
-                overview={!winner}
+                winnerId={ownedHit?.id ?? winner?.id}
+                overview={!winner && !ownedHit}
                 label="Carrousel de tirage au sort"
                 emptyLabel="Ajoute des entrées"
               />
@@ -2727,6 +2799,11 @@ function ChampionWheel({
                       ? "Relancer la roue"
                       : "Lancer la roue"}
           </button>
+          )}
+          {ownedHit && (
+            <p className="inventory-notice" role="status">
+              {ownedHit.name} est déjà dans ton équipe : la roue se relance gratuitement.
+            </p>
           )}
           {teamFull && !spinning && (
             <div className="wheel-team-full" role="status">
@@ -2824,6 +2901,19 @@ function ChampionWheel({
                 // Dernière chance : plus de lancer et aucun champion ajouté, la run est perdue.
                 if (lastChance && feedback !== "added" && spinsLeft <= 0) onLastChanceLost?.();
               }}
+              onCancel={() => {
+                if (winner.champion) {
+                  onLog?.({
+                    kind: "wheel",
+                    champion: winner.champion.id,
+                    text: `${winner.champion.name} relâché`,
+                    detail: "Tirage de la roue abandonné, pas de capture",
+                  });
+                }
+                resetResult();
+                // Dernière chance : plus de lancer et aucun champion ajouté, la run est perdue.
+                if (lastChance && spinsLeft <= 0) onLastChanceLost?.();
+              }}
             />
           )}
         </div>
@@ -2847,18 +2937,26 @@ const queueLabels: Record<number, string> = {
   420: "Classée solo/duo",
   430: "Normale (aveugle)",
   440: "Classée flex",
+  100: "ARAM",
   450: "ARAM",
   480: "Swiftplay",
   490: "Partie rapide",
   700: "Clash",
+  720: "ARAM Clash",
   900: "URF",
   1700: "Arena",
   1900: "URF",
+  2400: "ARAM Chaos",
 };
 
-// Seules ces files comptent dans toute l'application : normales, flex et solo/duo (pas d'ARAM, etc.).
+// Seules ces files comptent dans toute l'application : normales, flex et solo/duo. Les ARAM ne
+// servent qu'à trouver des objets (voir ARAM_QUEUES).
 const COUNTED_QUEUES = new Set([400, 420, 430, 440, 490]);
 const isCounted = (match: { queueId: number }) => COUNTED_QUEUES.has(match.queueId);
+// ARAM (et ses variantes) : ne comptent que pour trouver des objets. Aucun effet sur les niveaux,
+// l'ennui, la fatigue, les points, la moula, la roue, le marchand ou les objets actifs.
+const ARAM_QUEUES = new Set([100, 450, 720, 2400]);
+const isAram = (match: { queueId: number }) => ARAM_QUEUES.has(match.queueId);
 
 const positionLabels: Record<string, string> = {
   TOP: "Top",
@@ -3022,6 +3120,8 @@ type HistoryResult = {
   gameName: string;
   tagLine: string;
   matches: MatchSummary[]; // uniquement les files prises en compte
+  // ARAM récupérées par cette synchro, seulement pour les objets : jamais enregistrées.
+  arams?: MatchSummary[];
   // Avant filtrage des files : sert à savoir si l'historique de 20 parties a pu être dépassé.
   fetchedCount?: number;
   oldestAt?: number;
@@ -3541,14 +3641,20 @@ function PlayerName({ player }: { player: RankedPlayer }) {
   );
 }
 
-// Deux classements : par meilleur score (ordre du Worker) ou par LoLdex (le plus de champions
-// capturés ; à égalité, le meilleur score départage).
-type RankingMode = "score" | "dex";
+// Trois classements : par meilleur score (ordre du Worker), par score de la run en cours ou par
+// LoLdex (le plus de champions capturés). À égalité, le meilleur score départage.
+type RankingMode = "score" | "current" | "dex";
+const RANKING_TABS: { mode: RankingMode; label: string; title: string }[] = [
+  { mode: "score", label: "Record", title: "Meilleur score sur une run" },
+  { mode: "current", label: "Actuel", title: "Score de la run en cours" },
+  { mode: "dex", label: "LoLdex", title: "Champions capturés, toutes runs confondues" },
+];
 function rankPlayers(players: RankedPlayer[], mode: RankingMode) {
   if (mode === "score") return players;
+  const valueOf = (player: RankedPlayer) =>
+    mode === "current" ? player.currentScore : (player.dex ?? 0);
   return [...players].sort(
-    (first, second) =>
-      (second.dex ?? 0) - (first.dex ?? 0) || second.bestScore - first.bestScore,
+    (first, second) => valueOf(second) - valueOf(first) || second.bestScore - first.bestScore,
   );
 }
 
@@ -3561,20 +3667,17 @@ function RankingTabs({
 }) {
   return (
     <div className="wheel-modes ranking-tabs" role="group" aria-label="Type de classement">
-      <button
-        className={mode === "score" ? "active" : ""}
-        aria-pressed={mode === "score"}
-        onClick={() => onChange("score")}
-      >
-        Score
-      </button>
-      <button
-        className={mode === "dex" ? "active" : ""}
-        aria-pressed={mode === "dex"}
-        onClick={() => onChange("dex")}
-      >
-        LoLdex
-      </button>
+      {RANKING_TABS.map((tab) => (
+        <button
+          key={tab.mode}
+          className={mode === tab.mode ? "active" : ""}
+          aria-pressed={mode === tab.mode}
+          title={tab.title}
+          onClick={() => onChange(tab.mode)}
+        >
+          {tab.label}
+        </button>
+      ))}
     </div>
   );
 }
@@ -3670,11 +3773,19 @@ function RankingPage({ me, catalog }: { me: MyPlayer | null; catalog: Champion[]
             <Icon name="trophy" size={16} />
             CLASSEMENT
           </div>
-          <h1>{mode === "score" ? "Les meilleurs joueurs" : "Les plus grands collectionneurs"}</h1>
+          <h1>
+            {mode === "score"
+              ? "Les meilleurs joueurs"
+              : mode === "current"
+                ? "Les runs en cours"
+                : "Les plus grands collectionneurs"}
+          </h1>
           <p>
             {mode === "score"
               ? "Classés par meilleur score sur une run."
-              : "Classés par nombre de champions capturés dans le LoLdex, toutes runs confondues."}{" "}
+              : mode === "current"
+                ? "Classés par score actuel, sur la run en cours."
+                : "Classés par nombre de champions capturés dans le LoLdex, toutes runs confondues."}{" "}
             Tes chiffres sont envoyés automatiquement après chaque synchronisation.
           </p>
           <RankingTabs mode={mode} onChange={setMode} />
@@ -3709,7 +3820,7 @@ function RankingPage({ me, catalog }: { me: MyPlayer | null; catalog: Champion[]
                 <th>Joueur</th>
                 <th>Meilleur score</th>
                 <th>LoLdex</th>
-                <th>Run en cours</th>
+                <th>Score actuel</th>
                 <th>Équipe</th>
                 <th>Runs</th>
                 <th>Parties</th>
@@ -3730,7 +3841,7 @@ function RankingPage({ me, catalog }: { me: MyPlayer | null; catalog: Champion[]
                   <td className="dex">
                     <DexProgress caught={player.dex} total={catalog.length} />
                   </td>
-                  <td>{player.currentScore}</td>
+                  <td className="current">{player.currentScore}</td>
                   <td className="ranking-team">
                     {player.team && player.team.length > 0 ? (
                       <ul aria-label={`Équipe de ${player.name ?? player.gameName}`}>
@@ -3838,6 +3949,10 @@ async function fetchHistory(
     tagLine: data.tagLine,
     puuid: data.puuid ?? previous?.puuid,
     matches,
+    // Un ancien Worker ignore `since` : on écarte les ARAM déjà vues à la synchro précédente.
+    arams: data.matches.filter(
+      (match) => isAram(match) && match.playedAt > (previous?.newestAt ?? 0),
+    ),
     // Ce que Riot vient de renvoyer : sert à détecter un trou (20 parties ou plus depuis la
     // dernière synchro), comme avant.
     fetchedCount: data.matches.length,
@@ -5730,8 +5845,12 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
               </li>
               <li>
                 Seules comptent les parties <b>normales, classées et rapides</b> jouées avec un
-                champion de l'équipe (ou avec le remplaçant). Les remakes, l'ARAM et les modes
-                spéciaux sont ignorés.
+                champion de l'équipe (ou avec le remplaçant). Les remakes et les modes spéciaux sont
+                ignorés.
+              </li>
+              <li>
+                <b>ARAM</b> : peut faire trouver un objet, avec n'importe quel champion, et ne
+                change rien d'autre (ni niveau, ni points, ni ennui, ni roue).
               </li>
             </ul>
           </section>
@@ -5790,8 +5909,8 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
                 </b>{" "}
                 par partie, <b>{MVP_WHEEL_SPINS}</b> si tu es MVP (meilleur joueur d'une victoire) ou ACE
                 (meilleur joueur d'une défaite). Le champion tiré rejoint
-                l'équipe. Un champion déjà dans l'équipe ne peut pas être capturé. Équipe complète :
-                pas de lancer.
+                l'équipe. Si la roue tombe sur un champion déjà dans l'équipe, elle se relance
+                gratuitement. Équipe complète : pas de lancer.
               </li>
               <li>
                 <b>{STREAK_FOR_REWARD} victoires d'affilée</b> : un champion aléatoire rejoint
@@ -5906,7 +6025,7 @@ function DashboardPage({
     players?.findIndex(
       (player) => me !== null && isMe(player, me),
     ) ?? -1;
-  // Carte « Classement » : par score ou par LoLdex.
+  // Carte « Classement » : par meilleur score, par score actuel ou par LoLdex.
   const [rankingMode, setRankingMode] = useState<RankingMode>("score");
   const ranked = players ? rankPlayers(players, rankingMode) : null;
   const myRankedIndex =
@@ -6177,7 +6296,13 @@ function DashboardPage({
           <header>
             <div>
               <span className="runlog-tag">Classement</span>
-              <h2>{rankingMode === "score" ? "Meilleurs scores" : "LoLdex"}</h2>
+              <h2>
+                {rankingMode === "score"
+                  ? "Meilleurs scores"
+                  : rankingMode === "current"
+                    ? "Scores actuels"
+                    : "LoLdex"}
+              </h2>
             </div>
             <RankingTabs mode={rankingMode} onChange={setRankingMode} />
             <button className="wheel-link" onClick={() => onNavigate("ranking")}>
@@ -6209,8 +6334,8 @@ function DashboardPage({
                     <small>{player.name ? `${player.gameName}#${player.tagLine}` : `#${player.tagLine}`}</small>
                   </span>
                   <strong>
-                    {rankingMode === "score" ? (
-                      `${player.bestScore} pts`
+                    {rankingMode !== "dex" ? (
+                      `${rankingMode === "current" ? player.currentScore : player.bestScore} pts`
                     ) : player.dex === undefined ? (
                       "–"
                     ) : (
@@ -7836,6 +7961,7 @@ function ItemBagPanel({
           <li>{formatPercent(ITEM_DROP_PERCENT)} par victoire</li>
           <li>{formatPercent(DEFEAT_ITEM_DROP_PERCENT)} par défaite</li>
           <li>Garanti en MVP / ACE</li>
+          <li>ARAM comprises</li>
           <li>Gardé entre les runs</li>
         </ul>
         <span className="item-bag-chevron" aria-hidden="true" />
@@ -9367,7 +9493,7 @@ export default function App({ account }: { account: Account }) {
   // Dev : simule une partie qui vient de se terminer (victoire ou défaite, 3 champions tués) avec
   // le champion le plus reposé de l'équipe, puis lance la synchro. Une victoire donne un objet. Sert à tester les balls et les
   // objets qui agissent sur la roue : activés avant, ils s'appliquent à cette partie.
-  function simulateMatch(win: boolean) {
+  function simulateMatch(win: boolean, aram = false) {
     const team = latest.current.inventory.filter((champion) => !champion.exhausted);
     // Un porteur de trinket passe en premier, pour tester son pouvoir.
     const player = [...team].sort(
@@ -9407,9 +9533,9 @@ export default function App({ account }: { account: Account }) {
       remake: false,
       cs: 180,
       durationSec: 1800,
-      queueId: 420,
-      gameMode: "CLASSIC",
-      position: "MIDDLE",
+      queueId: aram ? 450 : 420,
+      gameMode: aram ? "ARAM" : "CLASSIC",
+      position: aram ? "" : "MIDDLE",
       playedAt: Date.now(),
       victims,
       rating: { score: win ? 68 : 44, scale: 100, rank: win ? 3 : 7, teamRank: win ? 2 : 4 },
@@ -10201,6 +10327,61 @@ export default function App({ account }: { account: Account }) {
     }
   }
 
+  // ARAM jouées pendant la run, avec n'importe quel champion : chacune peut donner un objet, aux
+  // mêmes chances qu'une partie comptée (sans Dyson ni trinket). Rien d'autre ne change. Renvoie
+  // les lignes du bilan de synchro.
+  function collectAramDrops(arams: MatchSummary[]): SyncReport["lines"] {
+    const { run: currentRun, runLog: log, inventory: team } = latest.current;
+    if (!currentRun.started) return [];
+    const since = log.current.startedAt ?? Math.min(...team.map((champion) => champion.addedAt));
+    const already = new Set(log.current.droppedMatches ?? []);
+    const played = arams
+      .filter((match) => !match.remake && match.playedAt > since && !already.has(match.id))
+      .sort((first, second) => first.playedAt - second.playedAt);
+    if (!played.length) return [];
+    const found = played.flatMap((match) => {
+      const def = itemDef(itemDropOf(match) ?? "");
+      return def ? [{ match, def }] : [];
+    });
+    if (found.length) {
+      setRunLog((state) => ({
+        ...state,
+        current: {
+          ...state.current,
+          items: addItems(
+            state.current.items,
+            found.map(({ def }) => def.id),
+          ),
+          droppedMatches: [
+            ...(state.current.droppedMatches ?? []),
+            ...found.map(({ match }) => match.id),
+          ].slice(-DROPPED_MATCHES_KEPT),
+        },
+      }));
+      logJournal(
+        ...found.map(({ match, def }) => ({
+          at: match.playedAt,
+          kind: "drop" as const,
+          item: def.id,
+          text: `Objet trouvé : ${def.name}`,
+          detail: `${RARITY_LABELS[def.rarity]} · ARAM, ${match.win ? "victoire" : "défaite"}`,
+        })),
+      );
+    }
+    if (!SHOW_ITEMS) return [];
+    if (!found.length)
+      return [
+        {
+          kind: "info",
+          text: `${played.length > 1 ? `${played.length} ARAM jouées` : "ARAM jouée"} : aucun objet trouvé.`,
+        },
+      ];
+    return found.map(({ def }) => ({
+      kind: "level",
+      text: `Objet trouvé en ARAM : ${def.icon} ${def.name}. Il est dans ton sac.`,
+    }));
+  }
+
   // La Poule émissaire : pour chaque défaite de cette synchro, demande qui sacrifier à la place du
   // champion joué, tant qu'il en reste dans le sac. Rien n'est appliqué à l'équipe ici.
   async function askSacrifices(data: HistoryResult): Promise<SacrificePlan | undefined> {
@@ -10270,7 +10451,11 @@ export default function App({ account }: { account: Account }) {
             gameName: account.split("#")[0],
             tagLine: account.split("#")[1],
             ...stored?.result,
-            matches: [simulated, ...(stored?.result?.matches ?? [])],
+            matches: [
+              ...(isAram(simulated) ? [] : [simulated]),
+              ...(stored?.result?.matches ?? []),
+            ],
+            arams: isAram(simulated) ? [simulated] : [],
           }
         : await fetchHistory(account, region, controller.signal, loadStoredHistory());
       // Pot-de-vin actif : la première partie jouée après son versement voit sa note gonflée
@@ -10285,7 +10470,7 @@ export default function App({ account }: { account: Account }) {
             riotId: account,
             region,
             fetchedAt: now,
-            result: data,
+            result: { ...data, arams: undefined },
           }),
         );
         cloudStorage.setItem(LAST_SYNC_KEY, String(now));
@@ -10295,6 +10480,8 @@ export default function App({ account }: { account: Account }) {
       setLastSyncAt(now);
       setSyncedAccount({ riotId: account, region });
       setHistoryVersion((version) => version + 1);
+      // Tout de suite après l'enregistrement : ces ARAM ne seront plus renvoyées ensuite.
+      const aramLines = collectAramDrops(data.arams ?? []);
       const sacrifice = await askSacrifices(data);
       // Parties jouées avec un champion épuisé (mort d'épuisement) : calculées à l'avance pour
       // qu'elles ne remplissent pas la roue.
@@ -10318,6 +10505,7 @@ export default function App({ account }: { account: Account }) {
           tone: "ok",
           title: "Historique actualisé",
           lines: [
+            ...aramLines,
             ...(bribeLine ? [bribeLine] : []),
             {
               kind: "info",
@@ -10486,6 +10674,10 @@ export default function App({ account }: { account: Account }) {
       }
       if (lootLine) report.lines.unshift(lootLine);
       if (bribeLine) report.lines.unshift(bribeLine);
+      if (aramLines.length) {
+        report.lines.unshift(...aramLines);
+        if (!outcome.counted) report.title = "ARAM prise en compte";
+      }
       setSyncReport(report);
       if (outcome.fled.length) setFledAlert(outcome.fled);
       if (outcome.games.length) setRecap({ outcome, scoreAfter });
