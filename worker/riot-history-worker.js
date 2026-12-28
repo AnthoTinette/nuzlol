@@ -298,6 +298,8 @@ function summarize(match, puuid, timeline) {
     assists: me.assists,
     win: me.win,
     remake: Boolean(me.gameEndedInEarlySurrender),
+    // Partie finie par un abandon (de l'équipe perdante), hors remake.
+    ...(me.gameEndedInSurrender && !me.gameEndedInEarlySurrender ? { surrender: true } : {}),
     cs: me.totalMinionsKilled + me.neutralMinionsKilled,
     durationSec,
     queueId: match.info.queueId,

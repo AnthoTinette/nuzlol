@@ -122,6 +122,7 @@ insert into public.game_settings (key, value, description) values
   ('assist_percent',     3,    'Part de la roue par assist, partagée entre les champions tués, en % (0 à 100).'),
   ('defeat_kill_percent',   2, 'Après une défaite : part de la roue par kill sur un adversaire, en % (0 à 100).'),
   ('defeat_assist_percent', 1, 'Après une défaite : part de la roue par assist, partagée entre les champions tués, en % (0 à 100).'),
+  ('surrender_capture_minutes', 16, 'Victoire par abandon adverse avant ce nombre de minutes : 100 % de capture sur la roue ; 0 = règle désactivée (entier, 0 à 60).'),
   ('wheel_spins',        1,    'Lancers de roue après une victoire (entier, 1 à 10).'),
   ('mvp_wheel_spins',    2,    'Lancers de roue après une victoire MVP (entier, 1 à 10).'),
   ('streak_for_reward',  3,    'Victoires d''affilée pour gagner un champion aléatoire (entier, 1 à 50).'),

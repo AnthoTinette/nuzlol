@@ -52,6 +52,7 @@ import {
   START_BOREDOM,
   START_FATIGUE,
   STREAK_FOR_REWARD,
+  SURRENDER_CAPTURE_MINUTES,
   WHEEL_SPINS,
   WIN_POINTS,
   boredomAtRisk,
@@ -2031,6 +2032,9 @@ function ChampionWheel({
   const spinsLeft = spins ? Math.max(spins.allowed - spins.used, 0) : Infinity;
   // Chance shiny ajoutée à cette roue : potion active, et trinket du champion joué.
   const shinyBoost = potionBoost + (spins?.shinyBonus ?? 0);
+  // Roue d'une partie à 100 % de capture avec un seul adversaire : elle peut être lancée quand même.
+  const enoughEntries =
+    entries.length >= 2 || Boolean(spins && entries.length === 1 && entries[0].champion);
   // Champion perdu si cette roue tombe sur « Dans le cul ».
   const atRisk = spins?.risk ? team.find((champion) => champion.id === spins.risk) : undefined;
   // Ball Sac : tant que le champion choisi n'est pas ajouté, on choisit au lieu de lancer.
@@ -2276,7 +2280,7 @@ function ChampionWheel({
   }
 
   function spin() {
-    if (spinning || subSpinning || subPending.current || entries.length < 2 || spinsLeft <= 0 || teamFull)
+    if (spinning || subSpinning || subPending.current || !enoughEntries || spinsLeft <= 0 || teamFull)
       return;
     if (spins) {
       const used = { ...spins, used: spins.used + 1 };
@@ -2784,12 +2788,12 @@ function ChampionWheel({
           <button
             className={`primary-button wheel-spin${canReroll && !spinning && spins.used > 0 ? " wheel-reroll" : ""}`}
             onClick={spin}
-            disabled={spinning || subSpinning || entries.length < 2 || spinsLeft <= 0 || teamFull}
+            disabled={spinning || subSpinning || !enoughEntries || spinsLeft <= 0 || teamFull}
           >
             <Icon name="wheel" />
             {spinning
               ? "La roue tourne..."
-              : entries.length < 2
+              : !enoughEntries
                 ? "Ajoute au moins 2 entrées"
                 : spinsLeft <= 0
                   ? "Roue bloquée"
@@ -2974,6 +2978,8 @@ type MatchSummary = {
   assists: number;
   win: boolean;
   remake: boolean;
+  // Partie finie par un abandon ; absent sinon, ou avec une ancienne version du Worker.
+  surrender?: boolean;
   cs: number;
   durationSec: number;
   queueId: number;
@@ -3292,6 +3298,24 @@ function updateWheelFromMatches(
 // MVP ou ACE : le meilleur joueur de la partie a droit aux lancers bonus.
 const spinBadgeOf = (match: MatchSummary): SpinBadge | undefined => match.rating?.badge ?? undefined;
 
+// Victoire par abandon adverse assez tôt dans la partie : capture assurée.
+const isEarlySurrenderWin = (match: MatchSummary) =>
+  match.win &&
+  !match.remake &&
+  Boolean(match.surrender) &&
+  match.durationSec < SURRENDER_CAPTURE_MINUTES * 60;
+
+// Adversaires capturables et leur part avant ajustement. Normalement, seuls les champions tués. Sur
+// un abandon éclair sans aucun kill, la capture reste assurée : les adversaires sur lesquels le
+// joueur a une assist, sinon toute l'équipe adverse, à parts égales.
+function surrenderTargets(match: MatchSummary): string[] {
+  const assisted = (match.victims ?? []).map((victim) => victim.champion);
+  if (assisted.length) return assisted;
+  return (match.rating?.players ?? [])
+    .filter((player) => !player.ally)
+    .map((player) => player.champion);
+}
+
 // Avec une ball (active, et cette partie jouée après son activation) : son bonus de capture
 // s'applique à la roue. Elle est consommée par cette partie dans tous les cas, même sans kill.
 function fillWheelFromMatch(
@@ -3303,7 +3327,10 @@ function fillWheelFromMatch(
   // Champion joué avec un trinket actif : son pouvoir agit sur cette roue.
   carrier?: TrinketCarrier,
 ): WheelNotice | null {
-  const hasKills = Boolean(match.victims?.some((victim) => victim.count > 0));
+  const surrenderWin = isEarlySurrenderWin(match);
+  const hasKills =
+    Boolean(match.victims?.some((victim) => victim.count > 0)) ||
+    (surrenderWin && Boolean(match.victims) && surrenderTargets(match).length > 0);
   // Ball Sac : pas de roue à lancer, le joueur choisit parmi les champions tués.
   const pick = Boolean(ball && isPickBall(ball) && hasKills);
   const ballLine = ball
@@ -3361,6 +3388,9 @@ function fillWheelFromMatch(
     lines: [
       ...(ballLine ? [ballLine] : []),
       ...(repelLine ? [repelLine] : []),
+      ...(surrenderWin && hasKills
+        ? [`🏳️ Abandon adverse avant ${SURRENDER_CAPTURE_MINUTES} minutes : 100 % de capture sur cette roue.`]
+        : []),
       ...(carrier && trinketDef
         ? [
             `${trinketDef.icon} ${trinketDef.name} (${displayName(carrier.champion)}) : ${carrier.power.bonus}.`,
@@ -3401,15 +3431,25 @@ function buildWheelEntries(
   const killPercent = (match.win ? KILL_PERCENT : DEFEAT_KILL_PERCENT) + killBonus;
   const assistPercent = match.win ? ASSIST_PERCENT : DEFEAT_ASSIST_PERCENT;
   const assistShare = killed.length ? (totalAssists * assistPercent) / killed.length : 0;
-  const raw = killed.map((victim) => ({
-    champion: victim.champion,
-    percent: victim.count * killPercent + assistShare,
-  }));
+  const surrenderWin = isEarlySurrenderWin(match);
+  const raw =
+    surrenderWin && !killed.length
+      ? surrenderTargets(match).map((champion) => ({ champion, percent: 1 }))
+      : killed.map((victim) => ({
+          champion: victim.champion,
+          percent: victim.count * killPercent + assistShare,
+        }));
   // Plus de 100 % cumulés (très grosse partie) : on ramène l'ensemble à 100 %.
   const sum = raw.reduce((total, victim) => total + victim.percent, 0);
   const capped = Math.min(sum, 100);
   // Ball : la part de capture grandit de ballBonus, sans dépasser 100 %.
-  const boosted = ballBonus > 0 && capped > 0 ? Math.min(capped + ballBonus, 100) : capped;
+  // Abandon adverse éclair : la capture est assurée, chacun gardant sa part relative.
+  const boosted =
+    surrenderWin && capped > 0
+      ? 100
+      : ballBonus > 0 && capped > 0
+        ? Math.min(capped + ballBonus, 100)
+        : capped;
   const scale = sum > 0 ? boosted / sum : 1;
 
   const entries: WheelEntry[] = raw.map((victim) => {
@@ -3481,6 +3521,11 @@ function FillWheelDialog({
           {match.assists} · {formatAgo(match.playedAt)}
         </p>
 
+        {isEarlySurrenderWin(match) && (
+          <p className="wheel-hint">
+            Abandon adverse avant {SURRENDER_CAPTURE_MINUTES} minutes : 100 % de capture.
+          </p>
+        )}
         <ul className="fill-wheel-entries">
           {entries.map((entry) => (
             <li key={entry.id} className={isMissEntry(entry) ? "miss" : ""}>
@@ -5893,6 +5938,14 @@ function RulesDialog({ onClose }: { onClose: () => void }) {
                 {KILL_PERCENT} % par kill, plus {ASSIST_PERCENT} % par assist partagés entre eux. Le
                 reste va à « {MISS_ENTRY_NAME} » (pas de capture).
               </li>
+              {SURRENDER_CAPTURE_MINUTES > 0 && (
+                <li>
+                  <b>Abandon adverse</b> avant {SURRENDER_CAPTURE_MINUTES} minutes :{" "}
+                  <b>100 % de capture</b>, la roue ne contient plus « {MISS_ENTRY_NAME} ». Sans aucun
+                  kill, elle se remplit à parts égales avec les adversaires sur lesquels tu as une
+                  assist, sinon avec toute l'équipe adverse.
+                </li>
+              )}
               <li>
                 Après une <b>défaite</b>, le champion joué est perdu, mais la roue se remplit aussi,
                 avec des taux plus faibles : {DEFEAT_KILL_PERCENT} % par kill et{" "}

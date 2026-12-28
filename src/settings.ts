@@ -41,6 +41,8 @@ export let ASSIST_PERCENT = 3;
 // Même chose après une défaite : le champion joué est perdu, mais un adversaire peut être capturé.
 export let DEFEAT_KILL_PERCENT = 2;
 export let DEFEAT_ASSIST_PERCENT = 1;
+// Abandon adverse avant ce nombre de minutes : 100 % de capture sur la roue (0 = règle désactivée).
+export let SURRENDER_CAPTURE_MINUTES = 16;
 // Lancers de roue après une victoire, et après une victoire MVP.
 export let WHEEL_SPINS = 1;
 export let MVP_WHEEL_SPINS = 2;
@@ -76,6 +78,7 @@ const SPECS: Record<string, Spec> = {
   assist_percent: { min: 0, max: 100, integer: false, set: (v) => (ASSIST_PERCENT = v) },
   defeat_kill_percent: { min: 0, max: 100, integer: false, set: (v) => (DEFEAT_KILL_PERCENT = v) },
   defeat_assist_percent: { min: 0, max: 100, integer: false, set: (v) => (DEFEAT_ASSIST_PERCENT = v) },
+  surrender_capture_minutes: { min: 0, max: 60, integer: true, set: (v) => (SURRENDER_CAPTURE_MINUTES = v) },
   wheel_spins: { min: 1, max: 10, integer: true, set: (v) => (WHEEL_SPINS = v) },
   mvp_wheel_spins: { min: 1, max: 10, integer: true, set: (v) => (MVP_WHEEL_SPINS = v) },
   streak_for_reward: { min: 1, max: 50, integer: true, set: (v) => (STREAK_FOR_REWARD = v) },
