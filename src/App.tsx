@@ -863,6 +863,7 @@ type WheelWinner = {
   shinyChance?: number; // chance shiny au moment du tirage (potion shiny comprise)
   potion?: boolean; // potion shiny active comptée dans ce tirage
   picked?: boolean; // choisi à la main grâce à une Ball Sac, sans lancer la roue
+  inDex?: boolean; // déjà dans le LoLdex au moment du tirage (l'ajout à l'équipe l'y fait entrer)
   trinketLoss?: string; // nom du champion perdu à cause de son trinket sur ce tirage raté
 };
 type EntryType = "champion" | "text";
@@ -1790,6 +1791,17 @@ function WheelCelebration({ kind }: { kind: "confetti" | "miss" }) {
   );
 }
 
+// Popups de capture : dit si le champion était déjà dans le LoLdex avant ce tirage.
+function DexStatus({ name, known }: { name: string; known: boolean }) {
+  return (
+    <p className={`dex-status ${known ? "known" : "new"}`}>
+      {known
+        ? `${name} est déjà dans ton LoLdex.`
+        : `Nouveau ! ${name} n'était pas encore dans ton LoLdex.`}
+    </p>
+  );
+}
+
 function WheelResultDialog({
   winner,
   feedback,
@@ -1859,7 +1871,10 @@ function WheelResultDialog({
         </h2>
 
         {winner.champion ? (
-          <ChampionCard champion={winner.champion} index={0} compact shiny={winner.shiny} />
+          <>
+            <ChampionCard champion={winner.champion} index={0} compact shiny={winner.shiny} />
+            <DexStatus name={winner.champion.name} known={Boolean(winner.inDex)} />
+          </>
         ) : (
           <div className="wheel-text-result">
             <strong>{wheelLabel(winner)}</strong>
@@ -1988,6 +2003,7 @@ function ChampionWheel({
   lastChance = false,
   onLastChanceLost,
   onTrinketMiss,
+  dex,
   shinyBoost: potionBoost = 0,
   onLog,
 }: {
@@ -1997,6 +2013,7 @@ function ChampionWheel({
   onLog?: (entry: JournalInput) => void;
   catalog: Champion[];
   catalogLoading: boolean;
+  dex: Dex;
   // potion : la potion shiny active a compté dans le tirage (elle est alors consommée).
   onAddToInventory: (
     champion: Champion,
@@ -2306,6 +2323,7 @@ function ChampionWheel({
       shiny: Boolean(picked.champion) && rollShiny(shinyBoost),
       shinyChance: Math.min(SHINY_PERCENT + shinyBoost, 100),
       potion: potionBoost > 0,
+      inDex: Boolean(picked.champion && dex[picked.champion.id]),
     };
     resetResult();
     // Le repère s'arrête à un endroit aléatoire de la carte gagnante (le tirage est déjà fait).
@@ -2332,6 +2350,7 @@ function ChampionWheel({
       shiny,
       shinyChance: Math.min(SHINY_PERCENT + shinyBoost, 100),
       potion: potionBoost > 0,
+      inDex: Boolean(dex[entry.champion.id]),
       picked: true,
     });
     setResultKey((key) => key + 1);
@@ -8585,16 +8604,19 @@ function TrinketDialog({
   );
 }
 
+// inDex : déjà dans le LoLdex avant cette récompense.
+type StreakReward = Champion & { shiny?: boolean; shinyChance?: number; inDex?: boolean };
+
 function StreakRewardDialog({
   teamFull,
   onDraw,
   onClose,
 }: {
   teamFull: boolean;
-  onDraw: () => (Champion & { shiny?: boolean; shinyChance?: number }) | null;
+  onDraw: () => StreakReward | null;
   onClose: () => void;
 }) {
-  const [drawn, setDrawn] = useState<(Champion & { shiny?: boolean; shinyChance?: number }) | null>(
+  const [drawn, setDrawn] = useState<StreakReward | null>(
     null,
   );
   const [failed, setFailed] = useState(false);
@@ -8637,6 +8659,7 @@ function StreakRewardDialog({
         {drawn ? (
           <>
             <ChampionCard champion={drawn} index={0} compact shiny={drawn.shiny} />
+            <DexStatus name={drawn.name} known={Boolean(drawn.inDex)} />
             {drawn.shiny && (
               <p className="shiny-announce">
                 ✨ Version shiny ! Seulement {formatPercent(drawn.shinyChance ?? SHINY_PERCENT)} de
@@ -9074,6 +9097,102 @@ function SyncRecapDialog({
 
         <div className="drop-actions">
           {drops > 0 && (
+            <button className="secondary-button" onClick={onOpenBag}>
+              Ouvrir le sac
+            </button>
+          )}
+          <button className="primary-button" onClick={onClose} autoFocus>
+            Continuer
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Popup après une synchro qui a détecté des ARAM : pour chacune, l'objet trouvé ou non.
+type AramResult = { match: MatchSummary; item?: string };
+
+function AramRecapDialog({
+  results,
+  catalog,
+  onOpenBag,
+  onClose,
+}: {
+  results: AramResult[];
+  catalog: Champion[];
+  onOpenBag: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const found = results.filter((result) => result.item).length;
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div
+        className="modal recap-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="aram-recap-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <button className="modal-close" onClick={onClose} aria-label="Fermer">
+          <Icon name="close" />
+        </button>
+        <div className="eyebrow">
+          <Icon name="satchel" size={16} />
+          {results.length > 1 ? `${results.length} ARAM DÉTECTÉES` : "ARAM DÉTECTÉE"}
+        </div>
+        <h2 id="aram-recap-title">
+          {found > 1 ? `${found} objets trouvés !` : found ? "Objet trouvé !" : "Aucun objet trouvé"}
+        </h2>
+
+        <ol className="recap-list">
+          {results.map(({ match, item }) => {
+            const def = item ? itemDef(item) : undefined;
+            const champion = catalog.find(
+              (candidate) => normalize(candidate.id) === normalize(match.championName),
+            );
+            return (
+              <li key={match.id} className={`recap-game ${match.win ? "win" : "loss"}`}>
+                <div className="recap-head">
+                  <img src={imageUrl(champion?.id ?? match.championName)} alt="" />
+                  <div className="recap-main">
+                    <strong>{champion?.name ?? match.championName}</strong>
+                    <span>
+                      <em className="recap-result">{match.win ? "Victoire" : "Défaite"}</em>
+                      {` · ${queueLabels[match.queueId] ?? "ARAM"} · ${match.kills} / ${match.deaths} / ${match.assists}`}
+                    </span>
+                  </div>
+                </div>
+                {def ? (
+                  <div className={`recap-drop drop-${itemKind(def)}`}>
+                    <span className="drop-art">
+                      <ItemIcon item={def} size={56} />
+                    </span>
+                    <div>
+                      <em>{match.win ? "Objet trouvé" : "Objet trouvé malgré la défaite"}</em>
+                      <strong>{def.name}</strong>
+                      <p>
+                        <ItemDescription item={def} />
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="recap-nodrop">Aucun objet trouvé sur cette ARAM.</p>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+
+        <div className="drop-actions">
+          {found > 0 && (
             <button className="secondary-button" onClick={onOpenBag}>
               Ouvrir le sac
             </button>
@@ -9566,11 +9685,13 @@ export default function App({ account }: { account: Account }) {
       .map((champion, index) => ({ champion: champion.id, count: index === 0 ? 2 : 1, assists: 1 }));
     // Victoire : objet trouvé à coup sûr. Le drop est tiré à partir de l'identifiant de la partie,
     // on en cherche donc un qui fait tomber un objet ; l'objet lui-même suit les poids habituels.
+    // ARAM perdue : à l'inverse, jamais d'objet, pour voir les deux versions de la popup.
     let id = `DEV_SIM_${Date.now()}`;
-    if (win) {
+    if (win || aram) {
       for (let attempt = 0; attempt < 1000; attempt += 1) {
         const candidate = `DEV_SIM_${Date.now()}_${attempt}`;
-        if (stableRandom(`${dropSeed(candidate, player.id)}:drop`) * 100 < ITEM_DROP_PERCENT) {
+        const roll = stableRandom(`${dropSeed(candidate, player.id)}:drop`) * 100;
+        if (win ? roll < ITEM_DROP_PERCENT : roll >= DEFEAT_ITEM_DROP_PERCENT) {
           id = candidate;
           break;
         }
@@ -9686,6 +9807,7 @@ export default function App({ account }: { account: Account }) {
   // Change quand la roue est réécrite : la page Roue se recharge alors avec les nouvelles entrées.
   const [wheelVersion, setWheelVersion] = useState(0);
   const [syncReport, setSyncReport] = useState<SyncReport | null>(null);
+  const [aramRecap, setAramRecap] = useState<AramResult[] | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(loadLastSync);
   // Dernier état connu, pour les fonctions asynchrones (la synchro attend le réseau).
   const latest = useRef({ inventory, run, championCatalog, runLog });
@@ -9982,7 +10104,7 @@ export default function App({ account }: { account: Account }) {
 
   // Récompense de série : un champion tiré au hasard parmi tous ceux du jeu (hors équipe actuelle)
   // rejoint l'inventaire, puis la série de victoires repart de 0.
-  function drawStreakReward(): (Champion & { shiny?: boolean; shinyChance?: number }) | null {
+  function drawStreakReward(): StreakReward | null {
     const { run: currentRun, runLog: log, inventory: team, championCatalog: catalog } =
       latest.current;
     if (!currentRun.started || !log.current.streakReward) return null;
@@ -10018,7 +10140,12 @@ export default function App({ account }: { account: Account }) {
       // La potion shiny active est consommée par ce champion.
       current: { ...current.current, winStreak: 0, streakReward: false, activeShiny: undefined },
     }));
-    return { ...champion, shiny, shinyChance: Math.min(SHINY_PERCENT + boost, 100) };
+    return {
+      ...champion,
+      shiny,
+      shinyChance: Math.min(SHINY_PERCENT + boost, 100),
+      inDex: Boolean(dex[champion.id]),
+    };
   }
 
   // Chance shiny ajoutée par la potion shiny active (0 sans potion).
@@ -10422,6 +10549,12 @@ export default function App({ account }: { account: Account }) {
       );
     }
     if (!SHOW_ITEMS) return [];
+    setAramRecap(
+      played.map((match) => ({
+        match,
+        item: found.find((drop) => drop.match.id === match.id)?.def.id,
+      })),
+    );
     if (!found.length)
       return [
         {
@@ -11702,6 +11835,7 @@ export default function App({ account }: { account: Account }) {
           key={wheelVersion}
           catalog={championCatalog}
           catalogLoading={catalogLoading}
+          dex={dex}
           onAddToInventory={addWinnerToInventory}
           team={run.started ? inventory : []}
           teamFull={run.started && totalChampions >= MAX_INVENTORY_SIZE}
@@ -11974,7 +12108,20 @@ export default function App({ account }: { account: Account }) {
           }}
         />
       )}
-      {rewardOpen && !fledAlert && !recap && (
+      {/* Une popup à la fois : les ARAM passent après la synchro et le récap des parties comptées. */}
+      {aramRecap && !syncing && !fledAlert && !recap && (
+        <AramRecapDialog
+          results={aramRecap}
+          catalog={championCatalog}
+          onClose={() => setAramRecap(null)}
+          onOpenBag={() => {
+            localStorage.setItem(BAG_OPEN_STORAGE_KEY, "1");
+            setAramRecap(null);
+            setPage("inventory");
+          }}
+        />
+      )}
+      {rewardOpen && !fledAlert && !recap && !aramRecap && (
         <StreakRewardDialog
           teamFull={totalChampions >= MAX_INVENTORY_SIZE}
           onDraw={drawStreakReward}

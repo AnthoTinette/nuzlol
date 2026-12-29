@@ -373,6 +373,15 @@ export default function DevTools({
               >
                 Simuler une ARAM gagnée
               </button>
+              <button
+                title="ARAM perdue à l'instant : aucun objet, sans rien changer d'autre ; puis synchro"
+                onClick={() => {
+                  setOpen(false);
+                  onSimulateMatch(false, true);
+                }}
+              >
+                Simuler une ARAM perdue
+              </button>
             </>
           )}
           <button

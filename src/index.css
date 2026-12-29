@@ -2057,6 +2057,18 @@ span.item-frame.trinket-frame {
     shiny-glow 4s ease-in-out 1.1s infinite;
 }
 
+.dex-status {
+  margin: 0;
+  color: var(--muted-strong);
+  font-size: 13px;
+  text-align: center;
+}
+
+.dex-status.new {
+  color: #547e73;
+  font-weight: 700;
+}
+
 .shiny-announce {
   margin: 0;
   padding: 8px 12px;
